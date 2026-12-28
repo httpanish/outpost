@@ -1,7 +1,7 @@
 import { memo, useState } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { messageText, type Bot, type ErrorCode, type Message } from '../shared/types.ts';
+import { messageText, paperId, type Bot, type ErrorCode, type Message, type PaperCard } from '../shared/types.ts';
 import { Character } from './character.tsx';
 import { errorText } from './format.ts';
 import { navigate } from './route.ts';
@@ -26,9 +26,30 @@ const NOTES: Partial<Record<Message['status'], string>> = {
 };
 const FIXED_IN_SETTINGS: ErrorCode[] = ['not_installed', 'signed_out'];
 
-export const UserMessage = memo(({ message }: { message: Message }) => (
-  <li className="from-user"><div className="bubble">{messageText(message.parts)}</div></li>
-));
+export const UserMessage = memo(({ message }: { message: Message }) => {
+  const text = messageText(message.parts);
+  return (
+    <li className="from-user">
+      {text && <div className="bubble">{text}</div>}
+      {message.parts.map((part) => part.type === 'paper' && <Paper key={part.id} paper={part.paper} />)}
+    </li>
+  );
+});
+
+function Paper({ paper }: { paper: PaperCard }) {
+  const { title, authors } = paper;
+  return (
+    <article className="paper" aria-label={title}>
+      <header>
+        <span className="hint">Paper</span>
+        <a href={`https://arxiv.org/abs/${paperId(paper)}`} target="_blank" rel="noopener noreferrer">arXiv {paperId(paper)} ↗</a>
+      </header>
+      <h3>{title}</h3>
+      <p className="hint">{authors.slice(0, 3).join(', ')}{authors.length > 3 && ` and ${authors.length - 3} more`}</p>
+      {paper.abstractOnly && <p className="hint">Only the abstract can be read. arXiv has no readable web version.</p>}
+    </article>
+  );
+}
 
 export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry }: {
   message: Message;
@@ -68,13 +89,15 @@ function Ending({ message, botId, canRetry }: { message: Message; botId: string;
   if (!note) return null;
   if (status === 'stopped') return <p className="note">{note}</p>;
   const settings = error && FIXED_IN_SETTINGS.includes(error.code);
+  // The same link would only fail again.
+  const retry = canRetry && error?.code !== 'paper_not_found';
   return (
     <div className={`ending ${status}`}>
       <p><WithCode text={note} /></p>
-      {(settings || canRetry) && (
+      {(settings || retry) && (
         <div className="ending-actions">
           {settings && <button type="button" onClick={() => navigate('/settings')}>Open Settings</button>}
-          {canRetry && (
+          {retry && (
             <button type="button" onClick={() => {
               setProblem('');
               store.retry(botId, message.id).catch((failure: Error) => setProblem(failure.message));

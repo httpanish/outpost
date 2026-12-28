@@ -82,7 +82,7 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
         {feed.state === 'ready' && messages.length === 0 && (
           <div className="empty">
             <Character shape={bot.shape} colour={bot.colour} size="large" />
-            <p>Send {bot.name} a message to begin.</p>
+            <p>Send {bot.name} a message to begin. Paste an arXiv link to talk about a paper.</p>
           </div>
         )}
         <ol className="messages">
@@ -108,11 +108,11 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
 
 /** Reads out a finished reply once, rather than every word as it arrives. */
 function Announcer({ bot }: { bot: Bot }) {
-  const last = useStore().feed(bot.id).messages.at(-1);
+  const last = useStore().feed(bot.id).messages.findLast((message) => message.sender === 'bot');
   const watching = useRef<string | null>(null);
   const [text, setText] = useState('');
   useEffect(() => {
-    if (last?.sender !== 'bot') return;
+    if (!last) return;
     if (last.status === 'streaming') {
       watching.current = last.id;
     } else if (watching.current === last.id) {

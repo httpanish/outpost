@@ -13,7 +13,7 @@ npm install
 npm start
 ```
 
-Then open the address it prints.
+Then open the address it prints. Paste an arXiv link into a chat to talk about a paper.
 
 | Command | Does |
 |---|---|
