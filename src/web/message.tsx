@@ -38,7 +38,7 @@ export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry 
 } & Pick<Bot, 'name' | 'shape' | 'colour'>) => {
   const streaming = message.status === 'streaming';
   const parts = message.parts.filter((part) => part.type !== 'text' || part.text);
-  const waiting = streaming && !parts.some((part) => part.type === 'text' || part.state === 'running');
+  const waiting = streaming && !parts.some((part) => part.type === 'text' || (part.type === 'activity' && part.state === 'running'));
   return (
     <li className="from-bot">
       <Character shape={shape} colour={colour} size="small" />
@@ -47,11 +47,11 @@ export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry 
         {parts.map((part) =>
           part.type === 'text' ? (
             <div key={part.id} className="bubble markdown"><Text text={part.text} /></div>
-          ) : (
+          ) : part.type === 'activity' ? (
             <p key={part.id} className={`activity ${streaming ? part.state : 'done'}`}>
               {part.label}{part.detail && `: ${part.detail}`}{part.state === 'failed' && !streaming && ' (not finished)'}
             </p>
-          ),
+          ) : null,
         )}
         {waiting && <p className="activity running">Thinking</p>}
         <Ending message={message} botId={botId} canRetry={canRetry} />

@@ -20,6 +20,8 @@ const newMessage = z.strictObject({
   text: z.string().trim().min(1, 'Write a message first.').max(LIMITS.message),
 });
 
+const newPaper = z.strictObject({ link: z.string().trim().max(500) });
+
 export function createApp({ chats, engine, events, files, dataFolder, log }: {
   chats: Chats;
   engine: Engine;
@@ -90,6 +92,10 @@ export function createApp({ chats, engine, events, files, dataFolder, log }: {
   });
   api.post('/bots/:id/messages/:messageId/retry', (c) =>
     c.json(chats.retry(c.req.param('id'), c.req.param('messageId')), 202));
+  api.post('/bots/:id/papers', async (c) => {
+    const { link } = await body(c, newPaper);
+    return c.json(await chats.addPaper(c.req.param('id'), link), 201);
+  });
   api.post('/bots/:id/stop', (c) => {
     chats.stop(c.req.param('id'));
     return c.body(null, 204);

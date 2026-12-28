@@ -8,7 +8,8 @@ export type Part =
       label: string;
       detail?: string;
       state: 'running' | 'done' | 'failed';
-    };
+    }
+  | { id: string; type: 'paper'; paper: PaperCard };
 
 export interface PaperCard {
   arxivId: string;

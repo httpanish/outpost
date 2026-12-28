@@ -10,7 +10,7 @@ try {
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('OUTPOST_PORT must be a port number.');
   const dev = process.argv.includes('--dev') ? (await import('./dev.ts')).liveReload : undefined;
   const server = await startServer({
-    port, dataFolder, engine: createEngine({ workspace: join(dataFolder, 'workspace') }), ...(dev ? { dev } : {}),
+    port, dataFolder, createEngine: (library) => createEngine({ workspace: join(dataFolder, 'workspace'), library }), ...(dev ? { dev } : {}),
   });
   console.log(`Outpost is running at ${server.url}\nPress Ctrl+C to stop.`);
   let closing = false;

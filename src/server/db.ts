@@ -1,7 +1,7 @@
 // The only file that knows about SQLite. Node still marks its SQLite module experimental.
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { Bot, BotFields, Message, MessagePage } from '../shared/types.ts';
+import type { Bot, BotFields, Message, MessagePage, Paper, Part } from '../shared/types.ts';
 import { messageText } from '../shared/types.ts';
 
 /** Each entry moves the database forward one version. Never edit one that has shipped. */
@@ -37,6 +37,25 @@ const MIGRATIONS = [
     created_at INTEGER NOT NULL
   );
   CREATE INDEX messages_by_chat ON messages(conversation_id, seq);
+  `,
+  `
+  CREATE TABLE papers (
+    id TEXT PRIMARY KEY,
+    arxiv_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    authors TEXT NOT NULL,
+    abstract TEXT NOT NULL,
+    sections TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (arxiv_id, version)
+  );
+  CREATE TABLE conversation_papers (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    paper_id TEXT NOT NULL REFERENCES papers(id),
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (conversation_id, paper_id)
+  );
   `,
 ];
 
@@ -93,7 +112,10 @@ export class Database {
   }
 
   deleteBot(id: string): void {
-    this.run('DELETE FROM bots WHERE id = ?', id);
+    this.transaction(() => {
+      this.run('DELETE FROM bots WHERE id = ?', id);
+      this.run('DELETE FROM papers WHERE id NOT IN (SELECT paper_id FROM conversation_papers)');
+    });
   }
 
   // Conversations
@@ -161,6 +183,13 @@ export class Database {
     return row ? toMessage(row) : null;
   }
 
+  /** A message that shows a paper and asks nothing. */
+  addPaperMessage(conversationId: string, part: Part): Message {
+    const id = randomUUID();
+    this.addMessage(conversationId, id, 'user', [part], 'complete');
+    return this.getMessage(id)!;
+  }
+
   saveMessage(message: Message): void {
     this.run(
       'UPDATE messages SET parts = ?, status = ?, error = ?, revision = ? WHERE id = ?',
@@ -175,6 +204,39 @@ export class Database {
       conversationId, before, limit + 1,
     );
     return { messages: rows.slice(0, limit).reverse().map(toMessage), hasMore: rows.length > limit };
+  }
+
+  // Papers
+
+  findPaper(arxivId: string, version: number): Paper | null {
+    const row = this.get('SELECT * FROM papers WHERE arxiv_id = ? AND version = ?', arxivId, version);
+    return row ? toPaper(row) : null;
+  }
+
+  /** Saves a paper with the chat it is for, so none is left without one. Keeps a copy that is already saved. */
+  addPaperTo(conversationId: string, paper: Omit<Paper, 'abstractOnly'>): Paper {
+    return this.transaction(() => {
+      this.run(
+        `INSERT OR IGNORE INTO papers (id, arxiv_id, version, title, authors, abstract, sections, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        randomUUID(), paper.arxivId, paper.version, paper.title, JSON.stringify(paper.authors), paper.abstract,
+        JSON.stringify(paper.sections), Date.now(),
+      );
+      this.run(
+        `INSERT OR IGNORE INTO conversation_papers (conversation_id, paper_id, added_at)
+         SELECT ?, id, ? FROM papers WHERE arxiv_id = ? AND version = ?`,
+        conversationId, Date.now(), paper.arxivId, paper.version,
+      );
+      return this.findPaper(paper.arxivId, paper.version)!;
+    });
+  }
+
+  papersIn(conversationId: string): Paper[] {
+    return this.all(
+      `SELECT papers.* FROM papers JOIN conversation_papers ON paper_id = papers.id
+       WHERE conversation_id = ? ORDER BY added_at, conversation_papers.rowid`,
+      conversationId,
+    ).map(toPaper);
   }
 
   /** Replies still marked as streaming were cut off when Outpost last closed. */
@@ -228,7 +290,7 @@ export class Database {
       instructions: row.instructions as string,
       createdAt: row.created_at as number,
       lastMessage: last
-        ? { sender: last.sender, text: messageText(last.parts).slice(0, 300), at: last.createdAt }
+        ? { sender: last.sender, text: previewText(last.parts).slice(0, 300), at: last.createdAt }
         : null,
     };
   }
@@ -245,11 +307,12 @@ export class Database {
     this.db.prepare(sql).run(...values);
   }
 
-  private transaction(work: () => void): void {
+  private transaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      work();
+      const result = work();
       this.db.exec('COMMIT');
+      return result;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
@@ -261,6 +324,24 @@ function toConversation(row: Row): Conversation {
   return {
     id: row.id as string,
     sessionId: row.claude_session_id as string | null,
+  };
+}
+
+function previewText(parts: Part[]): string {
+  const added = parts.flatMap((part) => (part.type === 'paper' ? [part.paper.title] : []));
+  return messageText(parts) || (added.length ? `Added ${added.join(', ')}` : '');
+}
+
+function toPaper(row: Row): Paper {
+  const sections = JSON.parse(row.sections as string) as Paper['sections'];
+  return {
+    arxivId: row.arxiv_id as string,
+    version: row.version as number,
+    title: row.title as string,
+    authors: JSON.parse(row.authors as string),
+    abstract: row.abstract as string,
+    sections,
+    abstractOnly: sections.length === 0,
   };
 }
 

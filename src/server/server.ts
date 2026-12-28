@@ -3,8 +3,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { getRequestListener } from '@hono/node-server';
-import type { Engine } from '../engine/index.ts';
+import type { Engine, Library } from '../engine/index.ts';
 import { createApp } from './app.ts';
+import { Arxiv } from './arxiv.ts';
 import { Chats } from './chats.ts';
 import { Database } from './db.ts';
 import { EventHub } from './events.ts';
@@ -21,11 +22,12 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
-export async function startServer({ port, dataFolder, engine, log = console.error, dev }: {
+export async function startServer({ port, dataFolder, createEngine, arxiv = new Arxiv(), log = console.error, dev }: {
   /** 0 picks a free port. */
   port: number;
   dataFolder: string;
-  engine: Engine;
+  createEngine: (library: Library) => Engine;
+  arxiv?: Arxiv;
   log?: (message: string) => void;
   /** Serves the screen with live reload instead of the built files. */
   dev?: (server: Server) => Promise<{ handle: Handler; close(): Promise<void> }>;
@@ -51,8 +53,9 @@ export async function startServer({ port, dataFolder, engine, log = console.erro
     const db = new Database(file);
     if (db.isNew) db.createBot(SCOUT);
     db.markInterrupted();
+    const engine = createEngine({ papers: (chatId) => db.papersIn(chatId) });
     const events = new EventHub();
-    const chats = new Chats(db, engine, (event) => events.send(event), log);
+    const chats = new Chats(db, engine, arxiv, (event) => events.send(event), log);
     const files = new StaticFiles(join(PROJECT, 'dist'), join(PROJECT, 'assets/placeholder'));
     const app = createApp({ chats, engine, events, files, dataFolder, log });
     const appHandler = getRequestListener(app.fetch) as Handler;
