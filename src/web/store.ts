@@ -19,6 +19,8 @@ class Store {
   models: Model[] = [];
   images: Shape[] = [];
   drafts = new Map<string, Draft>();
+  /** Papers that could not be added after their form was closed, by bot. */
+  paperProblems = new Map<string, string>();
 
   private feeds = new Map<string, ChatFeed>();
   private listeners = new Set<() => void>();
@@ -90,6 +92,14 @@ class Store {
 
   startFresh = (id: string) => api<void>('POST', `/bots/${id}/start-fresh`);
   retry = (id: string, messageId: string) => api<void>('POST', `/bots/${id}/messages/${messageId}/retry`);
+  addPaper = (id: string, link: string) => api<void>('POST', `/bots/${id}/papers`, { link });
+
+  setPaperProblem(botId: string, problem: string | null): void {
+    if (problem) this.paperProblems.set(botId, problem);
+    else this.paperProblems.delete(botId);
+    this.changed();
+  }
+
   stop = (id: string) => api<void>('POST', `/bots/${id}/stop`);
 
   setDraft(botId: string, text: string): void {
@@ -164,6 +174,7 @@ class Store {
     this.bots = (this.bots ?? []).filter((bot) => bot.id !== id);
     this.feeds.delete(id);
     this.drafts.delete(id);
+    this.paperProblems.delete(id);
     this.changed();
   }
 }

@@ -118,7 +118,7 @@ test('start fresh empties the chat; delete removes the bot', async ({ page, app 
   await page.getByRole('button', { name: /^Scout/ }).click();
   await page.getByRole('button', { name: 'Start fresh' }).click();
   await page.getByRole('dialog', { name: 'Start fresh?' }).getByRole('button', { name: 'Start fresh' }).click();
-  await expect(page.getByText('Send Scout a message to begin.')).toBeVisible();
+  await expect(page.getByText('Send Scout a message to begin')).toBeVisible();
   await page.getByRole('button', { name: /^Scout/ }).click();
   await page.getByRole('button', { name: 'Delete' }).click();
   await page.getByRole('dialog', { name: 'Delete Scout?' }).getByRole('button', { name: 'Delete' }).click();
@@ -196,6 +196,50 @@ test('reconnects without a refresh after the server restarts', async ({ page, ap
   await expect(chat(page).getByText('Whole answer')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0);
   await again.close();
+});
+
+test('adds papers from + and from a message', async ({ page, app }) => {
+  await page.getByRole('button', { name: 'Add a paper' }).click();
+  const link = page.getByRole('textbox', { name: 'arXiv link' });
+  await expect(link).toBeFocused();
+  await link.fill('https://example.com');
+  await link.press('Enter');
+  await expect(page.getByRole('alert')).toContainText("isn't an arXiv link");
+  await link.fill('https://arxiv.org/abs/1412.6980');
+  await link.press('Enter');
+  const card = chat(page).getByRole('article', { name: 'Adam' });
+  await expect(card).toContainText('Only the abstract');
+  await expect(card.getByRole('link', { name: /arXiv/ })).toHaveAttribute('href', 'https://arxiv.org/abs/1412.6980v9');
+  await expect(link).toHaveCount(0);
+  await expect(box(page)).toBeFocused();
+  await send(page, 'Compare it with https://arxiv.org/abs/2405.20233');
+  await expect(chat(page).getByRole('article', { name: /Grokfast/ })).toContainText('Jaerin Lee');
+  await expect.poll(() => app.engine.turns.length).toBe(1);
+  if (process.env.SHOTS) { app.engine.say('Section **2.1 Filter Design** says:\n\n$$\nh_t = \\frac{1}{w}\\sum_{i=0}^{w} g_{t-i}\n$$\n\nIt costs $5.'); app.engine.finish(); await page.waitForTimeout(300); await page.screenshot({ path: `${process.env.SHOTS}/papers.png` }); }
+});
+
+test('reports a paper that fails after its form is hidden', async ({ page, app }) => {
+  let release = () => {};
+  app.arxiv.hold = new Promise((resolve) => (release = resolve));
+  await page.getByRole('button', { name: 'Add a paper' }).click();
+  await page.getByRole('textbox', { name: 'arXiv link' }).fill('https://arxiv.org/abs/2405.99999');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Hide' }).click();
+  release();
+  await expect(page.getByRole('alert')).toContainText('arXiv has no paper with that number');
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('announces a finished reply even when a paper was added below it', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.say('All done');
+  await page.getByRole('button', { name: 'Add a paper' }).click();
+  await page.getByRole('textbox', { name: 'arXiv link' }).fill('https://arxiv.org/abs/1412.6980');
+  await page.keyboard.press('Enter');
+  await expect(chat(page).getByRole('article', { name: 'Adam' })).toBeVisible();
+  app.engine.finish();
+  await expect(page.getByRole('status').filter({ hasText: 'Scout: All done' })).toHaveCount(1);
 });
 
 test('signed-out replies lead to Settings and can be retried', async ({ page, app }) => {

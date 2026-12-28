@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { LIMITS, type Bot } from '../shared/types.ts';
+import { AddPaper } from './add-paper.tsx';
 import { setupProblem } from './format.ts';
-import { SendIcon, StopIcon } from './icons.tsx';
+import { PlusIcon, SendIcon, StopIcon } from './icons.tsx';
 import { navigate } from './route.ts';
 import { useStore } from './store.ts';
 
@@ -11,6 +12,7 @@ export function Composer({ bot, onSent }: { bot: Bot; onSent: () => void }) {
   const box = useRef<HTMLTextAreaElement>(null);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState('');
+  const [addingPaper, setAddingPaper] = useState(false);
 
   // CSS limits the height to eight lines.
   useLayoutEffect(() => {
@@ -30,6 +32,17 @@ export function Composer({ bot, onSent }: { bot: Bot; onSent: () => void }) {
     setSending(false);
   }
 
+  function closePaper() {
+    setAddingPaper(false);
+    box.current!.focus();
+  }
+
+  function openPaper() {
+    store.setPaperProblem(bot.id, null);
+    setAddingPaper(true);
+  }
+
+  const paperProblem = store.paperProblems.get(bot.id);
   const setup = setupProblem(store.status);
 
   return (
@@ -38,7 +51,18 @@ export function Composer({ bot, onSent }: { bot: Bot; onSent: () => void }) {
         <p className="problem">{setup} <button type="button" className="link" onClick={() => navigate('/settings')}>Open Settings</button></p>
       )}
       {problem && <p className="problem" role="alert">{problem}</p>}
+      {paperProblem && (
+        <p className="problem" role="alert">
+          Couldn't add the paper. {paperProblem}{' '}
+          <button type="button" className="link" onClick={() => { store.setPaperProblem(bot.id, null); box.current!.focus(); }}>Dismiss</button>
+        </p>
+      )}
+      {addingPaper && (
+        <AddPaper bot={bot} onClose={closePaper} onAdded={() => { closePaper(); onSent(); }} />
+      )}
       <form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+        <button type="button" className="round subtle" aria-label="Add a paper" title="Add a paper" aria-expanded={addingPaper}
+          onClick={() => (addingPaper ? closePaper() : openPaper())}><PlusIcon /></button>
         <textarea ref={box} rows={1} autoFocus value={text} maxLength={LIMITS.message}
           placeholder={`Message ${bot.name}`} aria-label={`Message ${bot.name}`}
           onChange={(event) => store.setDraft(bot.id, event.target.value)}
