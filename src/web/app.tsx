@@ -5,6 +5,7 @@ import { Chat } from './chat.tsx';
 import { newestFirst } from './format.ts';
 import { BotIcon, SettingsIcon } from './icons.tsx';
 import { navigate, useRoute } from './route.ts';
+import { Reader } from './reader.tsx';
 import { Settings } from './settings.tsx';
 import { useStore } from './store.ts';
 
@@ -16,8 +17,8 @@ export function App() {
   const route = useRoute();
   const [panel, setPanel] = useState<{ botId: string | null } | null>(null);
 
-  const bot = route.page === 'bot' ? bots?.find((one) => one.id === route.id) : undefined;
-  const missing = route.page === 'bot' && bots !== null && !bot;
+  const bot = route.page === 'bot' || route.page === 'reader' ? bots?.find((one) => one.id === route.id) : undefined;
+  const missing = (route.page === 'bot' || route.page === 'reader') && bots !== null && !bot;
   const latest = bots ? newestFirst(bots)[0]?.id : undefined;
   useEffect(() => {
     if (missing) navigate('/', { replace: true });
@@ -26,7 +27,8 @@ export function App() {
   }, [missing, route.page, latest]);
 
   const name = bot?.name;
-  useEffect(() => { document.title = name ? `${name} · Outpost` : 'Outpost'; }, [name]);
+  const reading = route.page === 'reader';
+  useEffect(() => { if (!reading) document.title = name ? `${name} · Outpost` : 'Outpost'; }, [name, reading]);
 
   const edited = panel?.botId ? bots?.find((one) => one.id === panel.botId) : null;
   return (
@@ -38,11 +40,17 @@ export function App() {
           onClick={() => navigate('/settings')}><SettingsIcon /></button>
       </nav>
       <div className="frame">
-        <BotList selected={bot?.id ?? null} onCreate={() => setPanel({ botId: null })} />
-        <main>
-          {route.page === 'settings' && <Settings />}
-          {bot && <Chat key={bot.id} bot={bot} onSettings={() => setPanel({ botId: bot.id })} />}
-        </main>
+        {route.page === 'reader' ? (
+          <main>{bot && <Reader key={route.paper} bot={bot} paper={route.paper} />}</main>
+        ) : (
+          <>
+            <BotList selected={bot?.id ?? null} onCreate={() => setPanel({ botId: null })} />
+            <main>
+              {route.page === 'settings' && <Settings />}
+              {bot && <Chat key={bot.id} bot={bot} onSettings={() => setPanel({ botId: bot.id })} />}
+            </main>
+          </>
+        )}
       </div>
       {!connected && <p className="reconnecting" role="status">Reconnecting…</p>}
       {panel && (edited || panel.botId === null) && (

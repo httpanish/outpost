@@ -27,7 +27,12 @@ export const CONTENT_POLICY = [
   "img-src 'self' data:",
   "font-src 'self'",
   "connect-src 'self'",
+  // Only for the original PDF, which Outpost serves itself.
+  "frame-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
 ].join('; ');
+
+/** For the original PDF: only Outpost may show it in a frame. */
+export const PDF_POLICY = "frame-ancestors 'self'";

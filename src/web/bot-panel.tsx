@@ -128,7 +128,7 @@ export function BotPanel({ bot, onClose }: { bot: Bot | null; onClose: () => voi
           }} onCancel={() => setAsking(null)} />
       )}
       {bot && asking === 'delete' && (
-        <Confirm title={`Delete ${bot.name}?`} text="This permanently deletes the bot and all its messages." action="Delete" danger
+        <Confirm title={`Delete ${bot.name}?`} text="This permanently deletes the bot and all its messages. Your notes on its papers are kept." action="Delete" danger
           onConfirm={async () => { await store.deleteBot(bot.id); onClose(); navigate('/', { replace: true }); }}
           onCancel={() => setAsking(null)} />
       )}

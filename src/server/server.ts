@@ -10,9 +10,12 @@ import { Chats } from './chats.ts';
 import { Database } from './db.ts';
 import { EventHub } from './events.ts';
 import { OpenAlex } from './openalex.ts';
+import { PaperFiles } from './paper-files.ts';
+import { Reader } from './reader.ts';
 import { CONTENT_POLICY, refusal, SECURITY_HEADERS } from './security.ts';
 import { SCOUT } from './scout.ts';
 import { StaticFiles } from './static.ts';
+import type { ServerEvent } from '../shared/types.ts';
 
 const PROJECT = resolve(import.meta.dirname, '../..');
 
@@ -59,11 +62,15 @@ export async function startServer({ port, dataFolder, createEngine, arxiv = new 
       papers: (chatId) => db.papersIn(chatId),
       add: (chatId, paper) => chats.addFoundPaper(chatId, paper),
       search: (chatId, query) => chats.searchForBot(chatId, query),
+      notes: (chatId) => reader.notesForBot(db.papersIn(chatId)),
     });
     const events = new EventHub();
-    const chats = new Chats(db, engine, arxiv, openAlex, (event) => events.send(event), log);
+    const emit = (event: ServerEvent) => events.send(event);
+    const closing = new AbortController();
+    const reader = new Reader(db, arxiv, new PaperFiles(join(dataFolder, 'papers')), emit, log, closing.signal);
+    const chats = new Chats(db, engine, arxiv, openAlex, emit, log, (papers) => reader.forget(papers));
     const files = new StaticFiles(join(PROJECT, 'dist'), join(PROJECT, 'assets/placeholder'));
-    const app = createApp({ chats, engine, events, files, dataFolder, log });
+    const app = createApp({ chats, reader, engine, events, files, dataFolder, log });
     const appHandler = getRequestListener(app.fetch) as Handler;
     const screen = await dev?.(server);
     handle = (request, response) =>
@@ -76,6 +83,7 @@ export async function startServer({ port, dataFolder, createEngine, arxiv = new 
       url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
       close: () =>
         (closed ??= (async () => {
+          closing.abort();
           await chats.close();
           events.close();
           await screen?.close();

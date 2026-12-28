@@ -41,3 +41,12 @@ export function newestFirst(bots: Bot[]): Bot[] {
   const at = (bot: Bot) => bot.lastMessage?.at ?? bot.createdAt;
   return [...bots].sort((a, b) => at(b) - at(a));
 }
+
+/** For the line under a note. */
+export function noteDay(at: number, now = new Date()): string {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (at >= midnight.getTime()) return 'today';
+  if (at >= yesterday.getTime()) return 'yesterday';
+  return day.format(at);
+}

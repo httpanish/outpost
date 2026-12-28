@@ -1,7 +1,7 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { RETRY_PART, type EngineError, type Paper, type Part, type PartChange } from '../shared/types.ts';
 import { engineError } from './errors.ts';
-import { PAPER_TOOLS, toolId, type ShownTool } from './paper-tools.ts';
+import { PAPER_TOOLS, toolId, type NotesOnPaper, type ShownTool } from './paper-tools.ts';
 
 export type Outcome = 'complete' | 'stopped' | 'failed';
 export type EngineEvent =
@@ -38,7 +38,11 @@ export class Translator {
   private resetsAt: number | undefined;
   private failure: string | undefined;
 
-  constructor(private emit: (event: EngineEvent) => void, private papers: () => Paper[]) {}
+  constructor(
+    private emit: (event: EngineEvent) => void,
+    private papers: () => Paper[],
+    private notes: () => NotesOnPaper[] = () => [],
+  ) {}
 
   /** Returns true when the reply is over. */
   handle(message: SDKMessage, stopRequested: boolean): boolean {
@@ -174,7 +178,7 @@ export class Translator {
     const tool = TOOLS.get(name);
     if (!tool) return;
     const describe = (): Activity => {
-      const detail = input && tool.detail(input, this.papers());
+      const detail = input && tool.detail(input, this.papers(), this.notes());
       return { id, type: 'activity', label: tool.label, state: 'running', ...(detail ? { detail } : {}) };
     };
     const part = describe();

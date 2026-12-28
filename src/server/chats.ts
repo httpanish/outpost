@@ -4,7 +4,7 @@ import {
   type Bot, type BotFields, type ChatPage, type FoundPaper, type Message, type Paper, type PaperMatch, type PaperStatus, type Part, type PartChange, type ServerEvent,
 } from '../shared/types.ts';
 import { findLinks, findPaperNumber, PaperProblem, type Arxiv, type PaperLink } from './arxiv.ts';
-import type { Conversation, Database, StoredBot } from './db.ts';
+import type { Conversation, Database, NewPaper, PaperVersion, StoredBot } from './db.ts';
 import { SearchProblem, type OpenAlex } from './openalex.ts';
 import { PaperStatuses } from './paper-statuses.ts';
 import { within } from './wait.ts';
@@ -22,7 +22,7 @@ export class RequestError extends Error {
 }
 
 interface Fetched {
-  paper: Omit<Paper, 'abstractOnly'>;
+  paper: NewPaper;
   /** Null if the check failed or is still going. */
   status: PaperStatus | null;
 }
@@ -56,6 +56,8 @@ export class Chats {
     private openAlex: OpenAlex,
     private emit: (event: ServerEvent) => void,
     private log: (message: string) => void,
+    /** Removes the files of papers deleted with a bot. */
+    private forget: (papers: PaperVersion[]) => Promise<void>,
   ) {
     this.statuses = new PaperStatuses(db, openAlex, emit, log, this.shutdown.signal);
   }
@@ -86,8 +88,9 @@ export class Chats {
           throw new RequestError(503, 'delete_failed', "Couldn't delete Claude Code's copy of this chat. Try again.");
         });
       }
-      this.db.deleteBot(id);
+      const removed = this.db.deleteBot(id);
       this.emit({ type: 'bot-deleted', botId: id });
+      await this.forget(removed);
     });
   }
 
@@ -370,7 +373,7 @@ export class Chats {
     const metadata = await this.arxiv.describe(link, signal);
     return (
       this.db.findPaper(metadata.arxivId, metadata.version) ??
-      { ...metadata, sections: await this.arxiv.sections(metadata, signal) }
+      { ...metadata, ...(await this.arxiv.read(metadata, signal)) }
     );
   }
 

@@ -14,6 +14,12 @@ export function Composer({ bot, onSent }: { bot: Bot; onSent: () => void }) {
   const [problem, setProblem] = useState('');
   const [addingPaper, setAddingPaper] = useState(false);
 
+  // A quote from the reader may already be waiting, with room for the question after it.
+  useLayoutEffect(() => {
+    const end = box.current!.value.length;
+    box.current!.setSelectionRange(end, end);
+  }, []);
+
   // CSS limits the height to eight lines.
   useLayoutEffect(() => {
     box.current!.style.height = 'auto';

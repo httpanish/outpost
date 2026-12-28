@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getEventListeners } from 'node:events';
-import { chmodSync, cpSync, mkdtempSync, statSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdtempSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startServer, type RunningServer } from '../src/server/server.ts';
 import { messageText, type Bot, type Message, type ChatPage, type PaperStatus, type ServerEvent } from '../src/shared/types.ts';
 import { Arxiv } from '../src/server/arxiv.ts';
+import { passageText, type Note, type Passage, type PlacedNote, type ReaderPage } from '../src/shared/reader.ts';
 import { OpenAlex } from '../src/server/openalex.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { Library } from '../src/engine/index.ts';
@@ -489,7 +490,7 @@ describe('papers', () => {
     await app.send(id, 'old message'); app.engine.finish(); await app.settled(id);
     await app.server.close();
     const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
-    db.exec('DROP TABLE paper_statuses; DROP TABLE conversation_papers; DROP TABLE papers; PRAGMA user_version = 1');
+    db.exec('DROP TABLE notes; DROP TABLE paper_statuses; DROP TABLE conversation_papers; DROP TABLE papers; PRAGMA user_version = 1');
     db.close();
     const again = await boot(app.dataFolder);
     expect(await again.bots()).toHaveLength(1);
@@ -744,7 +745,8 @@ describe('paper status', () => {
     }
     await app.server.close();
     const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
-    db.exec('DROP TABLE paper_statuses; PRAGMA user_version = 2');
+    db.exec(`DROP TABLE notes; ALTER TABLE papers DROP COLUMN passages; ALTER TABLE papers DROP COLUMN figures;
+      DROP TABLE paper_statuses; PRAGMA user_version = 2`);
     db.close();
     const again = await boot(app.dataFolder);
     let release = () => {};
@@ -901,6 +903,228 @@ describe('live updates', () => {
     await app.send(id, 'go');
     for (const letter of 'abcdef') app.engine.say(letter);
     await vi.waitFor(() => expect(messageText(feed.messages.at(-1)?.parts ?? [])).toBe('abcdef'));
+  });
+});
+
+describe('reader', () => {
+  const READ = 'https://arxiv.org/abs/2501.00001';
+  const REF = '2501.00001v2';
+  const add = (app: App, id: string, link = READ) => app.call<Message>('POST', `/bots/${id}/papers`, { link });
+  const page = (app: App, ref = REF) => app.call<ReaderPage & { error: { code: string; message: string } }>('GET', `/papers/${encodeURIComponent(ref)}/reader`);
+  const notes = async (app: App, ref = REF) => (await app.call<PlacedNote[]>('GET', `/papers/${encodeURIComponent(ref)}/notes`)).body;
+  const note = (app: App, body: Record<string, unknown>, ref = REF) =>
+    app.call<PlacedNote & { error: { code: string } }>('POST', `/papers/${encodeURIComponent(ref)}/notes`, body);
+  async function ready() {
+    const app = await boot();
+    const { id } = await scout(app);
+    await add(app, id);
+    return { app, id };
+  }
+
+  it('shows a paper as passages with their arXiv IDs, after its abstract', async () => {
+    const { app } = await ready();
+    const { body } = await page(app);
+    expect(body.paper).toMatchObject({ arxivId: '2501.00001', version: 2, title: 'Reading Test: A paper to read', abstractOnly: false });
+    expect(body.passages.map((passage) => [passage.kind, passage.id, passageText(passage)])).toEqual([
+      ['heading', null, 'Abstract'],
+      ['paragraph', 'abstract', 'About $\\times 50$ & more.'],
+      ['heading', 'S1', '1 Introduction'],
+      ['paragraph', 'S1.p1', expect.stringMatching(/^Grokking takes many steps, about \$10\^\{5\}\$ of them\. \[Note: See the appendix\.\] This sentence pads/)],
+      ['figure', 'S1.F1', 'Figure 1: Accuracy over time.'],
+      ['heading', 'S2', '2 Method'],
+      ['paragraph', 'S2.p1', 'The slow component of the gradient is responsible for generalization.'],
+      ['equation', 'S2.E1', '$$g=h$$'],
+      ['figure', 'S2.T1', 'Table 1: Steps.'],
+      ['table', 'S2.T1.1', 'Name | Steps\nGrokfast | 790'],
+      ['list', 'S2.I1', 'First idea.\nSecond idea.'],
+      ['listing', null, 'def f(x):\n  return x'],
+      ['paragraph', null, 'Training details.'],
+      ['paragraph', 'S2.SS0.SSS0.Px1.p1', 'We train once.'],
+    ]);
+    expect((body.passages.at(-2) as Extract<Passage, { kind: 'paragraph' }>).runs).toEqual([{ text: 'Training details.', style: 'strong' }]);
+    const { runs } = body.passages[3] as Extract<Passage, { kind: 'paragraph' }>;
+    expect(runs.slice(0, 6)).toEqual([
+      { text: 'Grokking takes ' }, { text: 'many', style: 'em' }, { text: ' steps, about ' }, { tex: '10^{5}' },
+      { text: ' of them.' }, { note: [{ text: 'See the appendix.' }] },
+    ]);
+  });
+
+  it('gets figures from the paper\'s own web folder only, and tells open tabs', async () => {
+    const { app } = await ready();
+    const events: ServerEvent[] = [];
+    await listen(app, (event) => events.push(event));
+    const before = app.arxiv.requests.length;
+    expect((await page(app)).body.figures).toEqual(['pending']);
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'paper-figure', paper: REF, index: 0, state: 'ready' }));
+    expect(app.arxiv.requests.slice(before)).toEqual(['https://arxiv.org/html/2501.00001v2/curve.png']);
+    expect((await page(app)).body.figures).toEqual(['ready']);
+    const figure = await fetch(`${app.server.url}/api/papers/${REF}/figures/0`);
+    expect([figure.status, figure.headers.get('content-type')]).toEqual([200, 'image/png']);
+    expect((await fetch(`${app.server.url}/api/papers/${REF}/figures/1`)).status).toBe(404);
+  });
+
+  it('marks a figure that could not be fetched', async () => {
+    const { app } = await ready();
+    app.arxiv.brokenFigures.add('curve.png');
+    await page(app);
+    await vi.waitFor(async () => expect((await page(app)).body.figures).toEqual(['missing']));
+  });
+
+  it('opens a paper with no web version at its abstract, under an older number', async () => {
+    const app = await boot();
+    await add(app, (await scout(app)).id, 'https://arxiv.org/abs/math/0211159');
+    const { body } = await page(app, 'math/0211159v1');
+    expect(body.paper.abstractOnly).toBe(true);
+    expect(body.passages.map((passage) => passage.id)).toEqual([null, 'abstract']);
+    expect((await page(app, '2501.00001v9')).status).toBe(404);
+  });
+
+  it('gets the passages of a paper saved before the reader, once', async () => {
+    const { app, id } = await ready();
+    await app.server.close();
+    const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
+    db.exec('UPDATE papers SET passages = NULL, figures = NULL');
+    db.close();
+    const again = await boot(app.dataFolder);
+    again.arxiv.offline = true;
+    expect((await page(again)).body.error).toEqual({
+      code: 'arxiv_unavailable', message: "Outpost can't get this paper from arXiv right now. Check your internet connection, then try again.",
+    });
+    again.arxiv.offline = false;
+    expect((await page(again)).body.passages).toHaveLength(14);
+    const pages = () => again.arxiv.requests.filter((url) => url.endsWith('/html/2501.00001v2'));
+    expect(pages()).toHaveLength(2);
+    await page(again);
+    expect(pages()).toHaveLength(2);
+    expect((await again.messages(id)).messages).toHaveLength(1);
+  });
+
+  it('saves a note on a passage and finds it again after a restart', async () => {
+    const { app } = await ready();
+    const events: ServerEvent[] = [];
+    await listen(app, (event) => events.push(event));
+    const saved = await note(app, { passage: 6, start: 4, end: 18, text: 'Claimed, not shown.' });
+    expect(saved.status).toBe(201);
+    expect(saved.body).toMatchObject({
+      arxivId: '2501.00001', version: 2, passageId: 'S2.p1', sectionTitle: '2 Method',
+      quote: 'slow component', before: 'The ', after: ' of the gradient is responsible ', text: 'Claimed, not shown.',
+      place: { passage: 6, start: 4, end: 18 },
+    });
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'notes', arxivId: '2501.00001' }));
+    await app.server.close();
+    const again = await boot(app.dataFolder);
+    expect(await notes(again)).toMatchObject([{ id: saved.body.id, place: { passage: 6, start: 4, end: 18 }, originalSaved: true }]);
+  });
+
+  it('keeps a note as just a highlight, and edits and deletes it', async () => {
+    const { app } = await ready();
+    const { body: saved } = await note(app, { passage: 4, start: 10, end: 28, text: '' });
+    expect(saved).toMatchObject({ quote: 'Accuracy over time', text: '', sectionTitle: '1 Introduction' });
+    expect((await app.call<Note>('PATCH', `/notes/${saved.id}`, { text: '  Check the axes.  ' })).body.text).toBe('Check the axes.');
+    expect((await app.call('DELETE', `/notes/${saved.id}`)).status).toBe(204);
+    expect(await notes(app)).toEqual([]);
+    expect((await app.call('PATCH', `/notes/${saved.id}`, { text: 'x' })).status).toBe(404);
+  });
+
+  it('refuses a quote that is not in its passage, too short or too long', async () => {
+    const { app } = await ready();
+    for (const body of [
+      { passage: 99, start: 0, end: 5, text: '' },
+      { passage: 6, start: 60, end: 90, text: '' },
+      { passage: 6, start: 4, end: 6, text: '' },
+      { passage: 3, start: 0, end: 501, text: '' },
+      { passage: 6, start: 4, end: 18, text: 'x'.repeat(5_001) },
+    ]) expect((await note(app, body)).status).toBe(400);
+  });
+
+  it('finds notes on another version where the passage is unchanged', async () => {
+    const { app } = await ready();
+    const other = (await app.call<Bot>('POST', '/bots', newBot)).body;
+    await add(app, other.id, `${READ}v1`);
+    await note(app, { passage: 4, start: 10, end: 28, text: 'Same in both.' });
+    await note(app, { passage: 6, start: 4, end: 18, text: 'Only in v2.' });
+    const v1 = await notes(app, '2501.00001v1');
+    expect(v1.map(({ text, version, place }) => [text, version, place])).toEqual([
+      ['Same in both.', 2, { passage: 4, start: 10, end: 28 }],
+      ['Only in v2.', 2, null],
+    ]);
+    const written = (await note(app, { passage: 6, start: 44, end: 59, text: 'Odd choice.' }, '2501.00001v1')).body;
+    expect(written.quote).toBe('λ = 5 for MNIST');
+    expect((await notes(app)).find((one) => one.id === written.id)).toMatchObject({ version: 1, place: null, originalSaved: true });
+  });
+
+  it('tells a bot about notes on its chat\'s papers, and whether they are in its version', async () => {
+    const { app, id } = await ready();
+    await note(app, { passage: 6, start: 4, end: 18, text: 'Claimed, not shown.' });
+    await note(app, { passage: 5, start: 2, end: 8, text: '' }); // Headings are in passages but not in what bots read.
+    await app.send(id, 'what did I note?');
+    const chatId = app.engine.turns.at(-1)!.chatId;
+    expect(app.library.notes(chatId)).toMatchObject([{ paper: { arxivId: '2501.00001' }, notes: [
+      { note: { quote: 'slow component', text: 'Claimed, not shown.' }, found: true },
+      { note: { quote: 'Method' }, found: true },
+    ] }]);
+    app.engine.finish();
+  });
+
+  it('keeps noted papers and their notes when their bot is deleted, and removes other papers\' files', async () => {
+    const app = await boot();
+    const other = (await app.call<Bot>('POST', '/bots', newBot)).body;
+    await add(app, other.id);
+    await add(app, other.id, 'https://arxiv.org/abs/2405.20233');
+    await note(app, { passage: 6, start: 4, end: 18, text: 'Keep me.' });
+    for (const ref of [REF, '2405.20233v2']) expect((await app.call('POST', `/papers/${ref}/pdf`)).status).toBe(204);
+    expect((await app.call('DELETE', `/bots/${other.id}`)).status).toBe(204);
+    expect((await page(app)).status).toBe(200);
+    expect(await notes(app)).toMatchObject([{ text: 'Keep me.' }]);
+    expect((await fetch(`${app.server.url}/api/papers/${REF}/pdf`)).status).toBe(200);
+    expect((await page(app, '2405.20233v2')).status).toBe(404);
+    expect(existsSync(join(app.dataFolder, 'papers', '2405.20233v2'))).toBe(false);
+    expect(existsSync(join(app.dataFolder, 'papers', REF))).toBe(true);
+  });
+
+  it('downloads the original PDF once and serves it to frames on this site only', async () => {
+    const { app } = await ready();
+    expect((await fetch(`${app.server.url}/api/papers/${REF}/pdf`)).status).toBe(404);
+    expect((await app.call('POST', `/papers/${REF}/pdf`)).status).toBe(204);
+    expect((await app.call('POST', `/papers/${REF}/pdf`)).status).toBe(204);
+    expect(app.arxiv.requests.filter((url) => url.includes('/pdf/'))).toEqual(['https://arxiv.org/pdf/2501.00001v2']);
+    const pdf = await fetch(`${app.server.url}/api/papers/${REF}/pdf`);
+    expect(await pdf.text()).toBe('%PDF-1.4 fake');
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect(pdf.headers.get('content-security-policy')).toBe("frame-ancestors 'self'");
+    const screen = await fetch(app.server.url);
+    expect(screen.headers.get('content-security-policy')).toContain("frame-src 'self'");
+  });
+
+  it('explains a PDF that is too large or out of reach', async () => {
+    const { app } = await ready();
+    app.arxiv.offline = true;
+    expect((await app.call<{ error: { code: string } }>('POST', `/papers/${REF}/pdf`)).body.error.code).toBe('arxiv_unavailable');
+    app.arxiv.offline = false;
+    app.arxiv.pdf = new Uint8Array(50 * 1024 * 1024 + 1);
+    expect((await app.call<{ error: { code: string } }>('POST', `/papers/${REF}/pdf`)).body.error.code).toBe('pdf_too_large');
+    expect((await fetch(`${app.server.url}/api/papers/${REF}/pdf`)).status).toBe(404);
+  });
+
+  it('serves the screen at a reader address, which holds dots', async () => {
+    const app = await boot();
+    // 503 when the screen hasn't been built, as in a fresh checkout. Either way it is the screen, not a missing file.
+    expect((await fetch(`${app.server.url}/bots/abc/papers/2501.00001v2`)).status).not.toBe(404);
+    expect((await fetch(`${app.server.url}/missing.js`)).status).toBe(404);
+  });
+
+  it('saves no PDF for a paper deleted during its download', async () => {
+    const app = await boot();
+    const other = (await app.call<Bot>('POST', '/bots', newBot)).body;
+    await add(app, other.id);
+    let release = () => {};
+    app.arxiv.hold = new Promise((resolve) => (release = resolve));
+    const downloading = app.call('POST', `/papers/${REF}/pdf`);
+    await vi.waitFor(() => expect(app.arxiv.requests.at(-1)).toContain('/pdf/'));
+    await app.call('DELETE', `/bots/${other.id}`);
+    release();
+    await downloading;
+    expect(existsSync(join(app.dataFolder, 'papers', REF))).toBe(false);
   });
 });
 

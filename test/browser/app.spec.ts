@@ -616,3 +616,189 @@ test('search results follow what is in the chat', async ({ page, app }) => {
   await expect(card(page, /Grokfast/)).toHaveCount(0);
   await expect(button).toHaveCount(0);
 });
+
+const READ = 'https://arxiv.org/abs/2501.00001';
+const reader = (page: Page) => page.getByRole('region', { name: 'Paper', exact: true });
+const notesPane = (page: Page) => page.getByRole('complementary', { name: 'Notes' });
+
+/** Opens the reading test paper from its card in Scout's chat. */
+async function openReader(page: Page, app: App, link = READ) {
+  const id = await scoutId(app);
+  await addLink(app, id, link);
+  await card(page, /Reading Test/).getByRole('button', { name: 'Read' }).click();
+  await expect(page.getByRole('heading', { name: 'Reading Test: A paper to read' })).toBeVisible();
+  return id;
+}
+
+/** Selects `quote` inside the passage that holds it, as a reader dragging over it would. */
+async function select(page: Page, quote: string, through?: string) {
+  await reader(page).evaluate((root, [start, end]) => {
+    const find = (text: string) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent!.indexOf(text);
+        if (at >= 0) return { node, at };
+      }
+      throw new Error(`No text "${text}"`);
+    };
+    const first = find(start!);
+    const last = end ? find(end) : first;
+    const range = document.createRange();
+    range.setStart(first.node, first.at);
+    range.setEnd(last.node, last.at + (end ?? start!).length);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    root.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  }, [quote, through]);
+}
+const bar = (page: Page) => page.getByRole('toolbar', { name: 'Selected text' });
+
+test('reads a paper from its card, with equations, tables and figures', async ({ page, app }) => {
+  await openReader(page, app);
+  await expect(page).toHaveURL(/\/bots\/[\w-]+\/papers\/2501\.00001v2$/);
+  await expect(reader(page).getByRole('heading', { name: '2 Method' })).toBeVisible();
+  await expect(reader(page).locator('.katex').first()).toBeVisible();
+  await expect(reader(page).getByRole('cell', { name: '790' })).toBeVisible();
+  await expect(reader(page).getByRole('img', { name: 'Figure 1: Accuracy over time.' })).toBeVisible();
+  await expect(reader(page).getByText('[Note: See the appendix.]')).toBeVisible();
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: '2 Method' }).click();
+  await page.getByRole('button', { name: 'Back to Scout' }).click();
+  await expect(card(page, /Reading Test/)).toBeVisible();
+});
+
+test('highlights a passage with a note, and finds it again after a reload', async ({ page, app }) => {
+  await openReader(page, app);
+  await select(page, 'slow component');
+  await bar(page).getByRole('button', { name: '+ Note' }).click();
+  await page.getByRole('textbox', { name: 'New note' }).fill('Claimed, not shown.');
+  await notesPane(page).getByRole('button', { name: 'Save' }).click();
+  await expect(notesPane(page)).toContainText('Claimed, not shown.');
+  await expect(notesPane(page)).toContainText('v2 · 2 Method · today');
+  await expect(reader(page).locator('mark.highlight')).toHaveText('slow component');
+  await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /2 Method/ }).locator('.noted')).toHaveCount(1);
+  await page.reload();
+  await expect(reader(page).locator('mark.highlight')).toHaveText('slow component');
+  await notesPane(page).getByRole('button', { name: 'slow component' }).click();
+  await expect(reader(page).locator('mark.highlight.flash')).toBeVisible();
+  await reader(page).locator('mark.highlight').click();
+  await expect(notesPane(page).locator('.note-card.focused')).toContainText('Claimed, not shown.');
+});
+
+test('keeps a highlight without a note, edits it and deletes it', async ({ page, app }) => {
+  await openReader(page, app);
+  await select(page, 'Accuracy over time');
+  await bar(page).getByRole('button', { name: '+ Note' }).click();
+  await notesPane(page).getByRole('button', { name: 'Save' }).click();
+  const note = notesPane(page).locator('.note-card');
+  await expect(note).toContainText('Accuracy over time');
+  await note.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('textbox', { name: 'Edit note' }).fill('Check the axes.');
+  await note.getByRole('button', { name: 'Save' }).click();
+  await expect(note).toContainText('Check the axes.');
+  await note.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('dialog', { name: 'Delete this note?' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(notesPane(page).locator('.note-card')).toHaveCount(0);
+  await expect(reader(page).locator('mark.highlight')).toHaveCount(0);
+});
+
+test('asks for a selection within one paragraph', async ({ page, app }) => {
+  await openReader(page, app);
+  await select(page, 'Grokking takes', 'responsible');
+  await expect(bar(page)).toHaveText('Select text within one paragraph.');
+});
+
+test('notes a whole paragraph picked by a triple-click', async ({ page, app }) => {
+  await openReader(page, app);
+  const paragraph = reader(page).getByText('The slow component of the gradient');
+  await paragraph.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(100); // Scrolling hides the selection bar, so let it settle first.
+  await paragraph.click({ clickCount: 3 });
+  await bar(page).getByRole('button', { name: '+ Note' }).click();
+  await notesPane(page).getByRole('button', { name: 'Save' }).click();
+  await expect(reader(page).locator('mark.highlight')).toHaveText('The slow component of the gradient is responsible for generalization.');
+});
+
+test('shows a note from another version, or says it is not there', async ({ page, app }) => {
+  const other = await (await fetch(`${app.server.url}/api/bots`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Rhymer', role: 'Poet', shape: 'cloud', colour: 'pink', model: 'haiku', instructions: '' }),
+  })).json() as { id: string };
+  await addLink(app, other.id, `${READ}v1`);
+  const write = (ref: string, body: object) => fetch(`${app.server.url}/api/papers/${ref}/notes`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  await write('2501.00001v1', { passage: 4, start: 10, end: 28, text: 'Same in both.' });
+  await write('2501.00001v1', { passage: 6, start: 44, end: 59, text: 'Odd choice.' });
+  await page.getByRole('link', { name: /Scout/ }).click();
+  await openReader(page, app);
+  await expect(notesPane(page).locator('.note-card').first()).toContainText('Written on v1 · 1 Introduction');
+  await expect(reader(page).locator('mark.highlight')).toHaveText('Accuracy over time');
+  await expect(notesPane(page).getByRole('heading', { name: 'Not found in this version' })).toBeVisible();
+  await expect(notesPane(page)).toContainText('Not found in v2.');
+  await notesPane(page).getByRole('button', { name: 'Show in v1' }).click();
+  await expect(page).toHaveURL(/\/papers\/2501\.00001v1$/);
+  await expect(reader(page).locator('mark.highlight')).toHaveText(['Accuracy over time', 'λ = 5 for MNIST']);
+});
+
+test('asks Scout about a passage without sending anything', async ({ page, app }) => {
+  await openReader(page, app);
+  await box(page).isVisible();
+  await select(page, 'slow component');
+  await bar(page).getByRole('button', { name: 'Ask Scout' }).click();
+  await expect(box(page)).toHaveValue('"slow component" (Reading Test, arXiv 2501.00001v2, 2 Method)\n\n');
+  expect(app.engine.turns).toHaveLength(0);
+});
+
+test('shows the original PDF in a frame, and opens papers without a web version there', async ({ page, app }) => {
+  await openReader(page, app);
+  await page.getByRole('button', { name: 'Original PDF' }).click();
+  const frame = page.locator('iframe[title="Original PDF"]');
+  await expect(frame).toHaveAttribute('src', '/api/papers/2501.00001v2/pdf');
+  await expect.poll(() => page.frames().some((one) => one.url().endsWith('/api/papers/2501.00001v2/pdf'))).toBe(true);
+  await expect(page.getByRole('link', { name: 'Open in new tab' })).toHaveAttribute('href', '/api/papers/2501.00001v2/pdf');
+  await page.getByRole('button', { name: 'Back to Scout' }).click();
+  await addLink(app, await scoutId(app), 'https://arxiv.org/abs/1412.6980');
+  await card(page, 'Adam').getByRole('button', { name: 'Read' }).click();
+  await expect(page.getByRole('button', { name: 'Original PDF' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Text' }).click();
+  await expect(reader(page)).toContainText('Only the abstract can be read here.');
+});
+
+test('explains a PDF that is too large', async ({ page, app }) => {
+  app.arxiv.pdf = new Uint8Array(50 * 1024 * 1024 + 1);
+  await openReader(page, app);
+  await page.getByRole('button', { name: 'Original PDF' }).click();
+  await expect(reader(page).getByRole('alert')).toContainText('This PDF is too large to keep.');
+  await expect(reader(page).getByRole('link', { name: 'Open on arXiv ↗' })).toHaveAttribute('href', 'https://arxiv.org/pdf/2501.00001v2');
+});
+
+test('folds the Code pane, and remembers it', async ({ page, app }) => {
+  await openReader(page, app);
+  const strip = page.getByRole('complementary', { name: 'Code' }).getByRole('button', { name: 'Code' });
+  await expect(strip).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('No code linked to this paper yet.')).toBeHidden();
+  await strip.click();
+  await expect(page.getByText('No code linked to this paper yet.')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('No code linked to this paper yet.')).toBeVisible();
+  await strip.click();
+  await expect(strip).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('reads and notes at phone width', async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.goto(app.server.url);
+  await page.getByRole('link', { name: /Scout/ }).click();
+  await openReader(page, app);
+  await expect(notesPane(page)).toBeHidden();
+  await select(page, 'slow component');
+  await bar(page).getByRole('button', { name: '+ Note' }).click();
+  await expect(notesPane(page)).toBeVisible();
+  await notesPane(page).getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Notes · 1' }).click();
+  await expect(notesPane(page)).toBeHidden();
+  await page.getByRole('button', { name: 'Code', exact: true }).first().click();
+  await expect(page.getByText('No code linked to this paper yet.')).toBeVisible();
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+  expect(wide).toBe(false);
+});

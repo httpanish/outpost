@@ -13,6 +13,8 @@ export async function api<T>(method: string, path: string, body?: unknown, signa
   }
   if (response.status === 204) return undefined as T;
   const value = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(value?.error?.message ?? 'Something went wrong in Outpost.');
+  if (!response.ok) {
+    throw Object.assign(new Error(value?.error?.message ?? 'Something went wrong in Outpost.'), { code: value?.error?.code as string | undefined });
+  }
   return value as T;
 }
