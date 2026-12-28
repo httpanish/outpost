@@ -4,6 +4,6 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   root: 'src/web',
   plugins: [react()],
-  build: { outDir: '../../dist', emptyOutDir: true, assetsInlineLimit: 0 },
+  build: { outDir: '../../dist', emptyOutDir: true, assetsInlineLimit: 0, chunkSizeWarningLimit: 1_000 },
   test: { root: '.', include: ['test/**/*.test.ts'] },
 });

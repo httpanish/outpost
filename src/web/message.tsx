@@ -1,22 +1,36 @@
 import { memo, useState } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath, { type Options as MathOptions } from 'remark-math';
 import { messageText, paperId, type Bot, type ErrorCode, type Message, type PaperCard } from '../shared/types.ts';
 import { Character } from './character.tsx';
+import { Equation } from './equation.tsx';
 import { errorText } from './format.ts';
 import { navigate } from './route.ts';
 import { store } from './store.ts';
 
-const PLUGINS = [remarkGfm];
+// Single dollar signs stay as text, because they are usually prices.
+const MATH: MathOptions = { singleDollarTextMath: false };
+const REMARK: React.ComponentProps<typeof Markdown>['remarkPlugins'] = [remarkGfm, [remarkMath, MATH]];
 const COMPONENTS: Components = {
   a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
   // Loading a remote image would let a reply contact another site.
   img: ({ src, alt }) => <a href={typeof src === 'string' ? src : undefined} target="_blank" rel="noopener noreferrer">{alt || 'Image'}</a>,
+  // Equations arrive as code with a special class name.
+  code: ({ className, children }) => {
+    if (!className?.includes('language-math')) return <code className={className}>{children}</code>;
+    return <Equation tex={String(children).trim()} display={className.includes('math-display')} />;
+  },
+  pre: ({ node, children }) => {
+    const [code] = node?.children ?? [];
+    const isEquation = code?.type === 'element' && String(code.properties.className).includes('language-math');
+    return isEquation ? <div>{children}</div> : <pre>{children}</pre>;
+  },
   table: ({ children }) => <div className="table"><table>{children}</table></div>,
 };
 
 const Text = memo(({ text }: { text: string }) => (
-  <Markdown remarkPlugins={PLUGINS} components={COMPONENTS}>{text}</Markdown>
+  <Markdown remarkPlugins={REMARK} components={COMPONENTS}>{text}</Markdown>
 ));
 
 const NOTES: Partial<Record<Message['status'], string>> = {

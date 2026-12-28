@@ -242,6 +242,15 @@ test('announces a finished reply even when a paper was added below it', async ({
   await expect(page.getByRole('status').filter({ hasText: 'Scout: All done' })).toHaveCount(1);
 });
 
+test('shows equations, and leaves prices alone', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.say('Costs $5 or $10. Inline $$x^2$$ here.\n\n$$\n\\frac{a}{b}\n$$');
+  app.engine.finish();
+  await expect(chat(page).locator('.katex')).toHaveCount(2);
+  await expect(chat(page).getByText('Costs $5 or $10.')).toBeVisible();
+  expect(await page.evaluate(async () => { await document.fonts.ready; return [...document.fonts].some((font) => font.family.includes('KaTeX') && font.status === 'loaded'); })).toBe(true);
+});
+
 test('signed-out replies lead to Settings and can be retried', async ({ page, app }) => {
   await send(page, 'hello');
   app.engine.finish(-1, { outcome: 'failed', error: { code: 'signed_out', message: 'Claude Code is signed out. Run `claude auth login` in a terminal, then try again.' } });
