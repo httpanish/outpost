@@ -1,12 +1,14 @@
 import { HISTORY_MESSAGES, type Engine, type Turn } from '../engine/index.ts';
 import {
-  applyChange, messageText,
-  type Bot, type BotFields, type Message, type MessagePage, type ServerEvent,
+  applyChange, messageText, paperId,
+  type Bot, type BotFields, type Message, type MessagePage, type Paper, type Part, type PartChange, type ServerEvent,
 } from '../shared/types.ts';
+import { findLinks, PaperProblem, type Arxiv, type PaperLink } from './arxiv.ts';
 import type { Conversation, Database, StoredBot } from './db.ts';
 
 const SAVE_EVERY_MS = 1_000;
 const PAGE_SIZE = 50;
+const PAPERS_PER_MESSAGE = 5;
 
 export class RequestError extends Error {
   constructor(readonly status: 400 | 404 | 409 | 413 | 415 | 503, readonly code: string, message: string) {
@@ -14,9 +16,13 @@ export class RequestError extends Error {
   }
 }
 
+type PaperText = Omit<Paper, 'abstractOnly'>;
+
 interface LiveReply {
   message: Message;
   saveTimer: NodeJS.Timeout | undefined;
+  /** Aborted by Stop, for work that happens before the engine takes over. */
+  stopping: AbortController;
   finished: Promise<void>;
 }
 
@@ -26,11 +32,12 @@ export class Chats {
   private live = new Map<string, LiveReply>();
   /** Bots being deleted or started fresh, which must not begin a reply. */
   private changing = new Set<string>();
-  private closing = false;
+  private shutdown = new AbortController();
 
   constructor(
     private db: Database,
     private engine: Engine,
+    private arxiv: Arxiv,
     private emit: (event: ServerEvent) => void,
     private log: (message: string) => void,
   ) {}
@@ -94,6 +101,9 @@ export class Chats {
     }
     this.checkFree(bot);
     const conversation = this.db.activeConversation(botId);
+    if (this.newLinks(conversation.id, text).length > PAPERS_PER_MESSAGE) {
+      throw new RequestError(400, 'too_many_papers', `Add up to ${PAPERS_PER_MESSAGE} papers at a time.`);
+    }
     const exchange = this.db.addExchange(conversation.id, messageId, text);
     this.emit({ type: 'message', botId, message: exchange.user });
     this.begin(bot, conversation, exchange.user, exchange.bot);
@@ -115,28 +125,64 @@ export class Chats {
     return reply;
   }
 
+  /** Adds a paper to the chat without asking the bot anything. */
+  async addPaper(botId: string, text: string): Promise<Message> {
+    this.bot(botId);
+    const [link, ...others] = findLinks(text);
+    if (!link || others.length) {
+      throw new RequestError(400, 'bad_link', "That isn't an arXiv link. Use one like https://arxiv.org/abs/2405.20233.");
+    }
+    const conversation = this.db.activeConversation(botId);
+    const alreadyAdded = () => new RequestError(409, 'already_added', 'That paper is already in this chat.');
+    if (this.isAdded(conversation.id, link)) throw alreadyAdded();
+    let paper: PaperText;
+    try {
+      paper = await this.fetchPaper(link, this.shutdown.signal);
+    } catch (error) {
+      if (!(error instanceof PaperProblem)) throw error;
+      this.logCause(error);
+      throw new RequestError(error.error.code === 'paper_not_found' ? 404 : 503, error.error.code, error.message);
+    }
+    // The chat may have been started fresh or deleted during the download.
+    if (!this.db.getBot(botId) || this.db.activeConversation(botId).id !== conversation.id || this.changing.has(botId)) {
+      throw new RequestError(409, 'chat_changed', 'This chat was cleared before the paper arrived. Add it again.');
+    }
+    if (this.isAdded(conversation.id, { id: paper.arxivId, version: paper.version })) throw alreadyAdded();
+    const message = this.db.addPaperMessage(conversation.id, paperPart(this.db.addPaperTo(conversation.id, paper)));
+    this.emit({ type: 'message', botId, message });
+    this.announce(botId);
+    return message;
+  }
+
   /** Returns at once; the reply's end arrives as an event. */
   stop(botId: string): void {
     this.bot(botId);
-    if (!this.live.has(botId)) return;
+    const live = this.live.get(botId);
+    if (!live) return;
+    live.stopping.abort();
     this.engine.stop(this.db.activeConversation(botId).id).catch((error) => this.log(`Stop failed: ${String(error)}`));
   }
 
   async close(): Promise<void> {
-    this.closing = true;
-    for (const [botId, live] of this.live) this.finish(botId, live, 'interrupted', null);
+    this.shutdown.abort();
+    for (const [botId, live] of this.live) {
+      this.finish(botId, live, 'interrupted', null);
+      live.stopping.abort();
+    }
     await this.engine.shutdown();
   }
 
   private checkFree(bot: StoredBot): void {
-    if (this.closing) throw new RequestError(503, 'closing', 'Outpost is closing.');
+    if (this.shutdown.signal.aborted) throw new RequestError(503, 'closing', 'Outpost is closing.');
     if (this.live.has(bot.id) || this.changing.has(bot.id)) {
       throw new RequestError(409, 'busy', `${bot.name} is still replying.`);
     }
   }
 
   private begin(bot: StoredBot, conversation: Conversation, question: Message, reply: Message): void {
-    const live: LiveReply = { message: reply, saveTimer: undefined, finished: Promise.resolve() };
+    const live: LiveReply = {
+      message: reply, saveTimer: undefined, stopping: new AbortController(), finished: Promise.resolve(),
+    };
     this.live.set(bot.id, live);
     this.emit({ type: 'message', botId: bot.id, message: reply });
     this.announce(bot.id);
@@ -149,6 +195,9 @@ export class Chats {
       .map((message) => ({ from: message.sender, text: messageText(message.parts) }))
       .filter((message) => message.text);
     try {
+      await this.addLinkedPapers(bot.id, conversation.id, live, question);
+      if (live.stopping.signal.aborted) return this.finish(bot.id, live, 'stopped', null);
+      if (this.live.get(bot.id) !== live) return; // Closed while fetching.
       const events = this.engine.send({
         chatId: conversation.id,
         sessionId: conversation.sessionId,
@@ -164,21 +213,78 @@ export class Chats {
         } else if (event.type === 'end') {
           this.finish(bot.id, live, event.outcome, event.error ?? null);
         } else {
-          const revision = live.message.revision + 1;
-          live.message = { ...live.message, revision, parts: applyChange(live.message.parts, event) };
-          this.emit({ type: 'message-change', botId: bot.id, messageId: live.message.id, revision, change: event });
-          live.saveTimer ??= setTimeout(() => {
-            live.saveTimer = undefined;
-            this.db.saveMessage(live.message);
-          }, SAVE_EVERY_MS);
+          this.change(bot.id, live, event);
         }
       }
     } catch (error) {
+      if (live.stopping.signal.aborted) return this.finish(bot.id, live, 'stopped', null);
+      if (error instanceof PaperProblem) {
+        this.logCause(error);
+        return this.finish(bot.id, live, 'failed', error.error);
+      }
       this.log(`Reply failed: ${String(error)}`);
       this.finish(bot.id, live, 'failed', {
         code: 'unknown', message: 'Something went wrong in Outpost. Try again.',
       });
     }
+  }
+
+  private change(botId: string, live: LiveReply, change: PartChange): void {
+    if (this.live.get(botId) !== live) return;
+    const revision = live.message.revision + 1;
+    live.message = { ...live.message, revision, parts: applyChange(live.message.parts, change) };
+    this.emit({ type: 'message-change', botId, messageId: live.message.id, revision, change });
+    live.saveTimer ??= setTimeout(() => {
+      live.saveTimer = undefined;
+      this.db.saveMessage(live.message);
+    }, SAVE_EVERY_MS);
+  }
+
+  /** Gets the papers linked in a message, and shows each one under it. */
+  private async addLinkedPapers(botId: string, conversationId: string, live: LiveReply, question: Message): Promise<void> {
+    const links = this.newLinks(conversationId, messageText(question.parts));
+    if (!links.length) return;
+    const activity: Extract<Part, { type: 'activity' }> = {
+      id: 'papers', type: 'activity', state: 'running',
+      label: links.length > 1 ? 'Getting the papers from arXiv' : 'Getting the paper from arXiv',
+    };
+    this.change(botId, live, { type: 'part', part: activity });
+    let shown = question;
+    for (const link of links) {
+      const fetched = await this.fetchPaper(link, live.stopping.signal);
+      if (this.live.get(botId) !== live) return;
+      // Saved one by one, so trying again gets only the papers still missing.
+      const paper = this.db.addPaperTo(conversationId, fetched);
+      shown = { ...shown, revision: shown.revision + 1, parts: applyChange(shown.parts, { type: 'part', part: paperPart(paper) }) };
+      this.db.saveMessage(shown);
+      this.emit({ type: 'message', botId, message: shown });
+    }
+    this.change(botId, live, { type: 'part', part: { ...activity, state: 'done' } });
+  }
+
+  private newLinks(conversationId: string, text: string): PaperLink[] {
+    return findLinks(text).filter((link) => !this.isAdded(conversationId, link));
+  }
+
+  /** A link without a version matches any version already in the chat. */
+  private isAdded(conversationId: string, link: PaperLink): boolean {
+    return this.db.papersIn(conversationId).some((paper) =>
+      paper.arxivId === link.id && (link.version === null || link.version === paper.version));
+  }
+
+  /** Leaves saving to the caller, because the chat may be gone by the time the paper arrives. */
+  private async fetchPaper(link: PaperLink, signal: AbortSignal): Promise<PaperText> {
+    const saved = link.version === null ? null : this.db.findPaper(link.id, link.version);
+    if (saved) return saved;
+    const metadata = await this.arxiv.describe(link, signal);
+    return (
+      this.db.findPaper(metadata.arxivId, metadata.version) ??
+      { ...metadata, sections: await this.arxiv.sections(metadata, signal) }
+    );
+  }
+
+  private logCause({ cause }: PaperProblem): void {
+    if (cause) this.log(`Could not reach arXiv: ${String(cause)}`);
   }
 
   /** If the chat has moved to a new session, the old copy would otherwise never be deleted. */
@@ -208,6 +314,7 @@ export class Chats {
     this.changing.add(botId);
     try {
       const chatId = this.db.activeConversation(botId).id;
+      this.live.get(botId)?.stopping.abort();
       await this.engine.stop(chatId);
       await this.live.get(botId)?.finished;
       await this.engine.close(chatId);
@@ -232,4 +339,9 @@ export class Chats {
   private withReplying(bot: StoredBot): Bot {
     return { ...bot, replying: this.live.has(bot.id) };
   }
+}
+
+function paperPart(paper: Paper): Part {
+  const { arxivId, version, title, authors, abstractOnly } = paper;
+  return { id: `paper-${paperId(paper)}`, type: 'paper', paper: { arxivId, version, title, authors, abstractOnly } };
 }

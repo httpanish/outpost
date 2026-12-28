@@ -3,19 +3,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test as base, type Page } from '@playwright/test';
 import { startServer, type RunningServer } from '../../src/server/server.ts';
+import { Arxiv } from '../../src/server/arxiv.ts';
+import { FakeArxiv } from '../fake-arxiv.ts';
 import { FakeEngine } from '../fake-engine.ts';
 
-interface App { engine: FakeEngine; server: RunningServer; dataFolder: string }
+interface App { engine: FakeEngine; arxiv: FakeArxiv; server: RunningServer; dataFolder: string }
 const test = base.extend<{ app: App }>({
   app: async ({ page }, use) => {
     const dataFolder = join(mkdtempSync(join(tmpdir(), 'outpost-browser-')), 'data');
     const engine = new FakeEngine();
-    const server = await startServer({ port: 0, dataFolder, engine });
+    const arxiv = new FakeArxiv();
+    const server = await startServer({
+      port: 0, dataFolder, createEngine: () => engine, arxiv: new Arxiv({ fetch: arxiv.fetch, gapMs: 0 }),
+    });
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error' && !/Failed to load resource|ERR_/.test(message.text())) problems.push(message.text()); });
     await page.goto(server.url);
-    await use({ engine, server, dataFolder });
+    await use({ engine, arxiv, server, dataFolder });
     await server.close();
     expect(problems).toEqual([]);
   },
@@ -181,7 +186,7 @@ test('reconnects without a refresh after the server restarts', async ({ page, ap
   await app.server.close();
   const engine = new FakeEngine();
   await expect(page.getByText('Reconnecting…')).toBeVisible();
-  const again = await startServer({ port: Number(new URL(app.server.url).port), dataFolder: app.dataFolder, engine });
+  const again = await startServer({ port: Number(new URL(app.server.url).port), dataFolder: app.dataFolder, createEngine: () => engine });
   await expect(page.getByText('Reconnecting…')).toHaveCount(0);
   await expect(chat(page).getByText('Outpost closed before this reply finished.')).toBeVisible();
   await page.getByRole('button', { name: 'Retry' }).click();

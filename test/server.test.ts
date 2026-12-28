@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startServer, type RunningServer } from '../src/server/server.ts';
 import { messageText, type Bot, type Message, type MessagePage, type ServerEvent } from '../src/shared/types.ts';
 import { Arxiv } from '../src/server/arxiv.ts';
+import { DatabaseSync } from 'node:sqlite';
+import type { Library } from '../src/engine/index.ts';
 import { ChatFeed } from '../src/web/chat-feed.ts';
 import { FakeArxiv } from './fake-arxiv.ts';
 import { FakeEngine } from './fake-engine.ts';
@@ -19,7 +21,13 @@ const newFolder = () => join(mkdtempSync(join(tmpdir(), 'outpost-test-')), 'data
 
 async function boot(dataFolder = newFolder()) {
   const engine = new FakeEngine();
-  const server: RunningServer = await startServer({ port: 0, dataFolder, engine, log: () => {} });
+  const arxiv = new FakeArxiv();
+  let library!: Library;
+  const server: RunningServer = await startServer({
+    port: 0, dataFolder, log: () => {},
+    createEngine: (given) => { library = given; return engine; },
+    arxiv: new Arxiv({ fetch: arxiv.fetch, gapMs: 0 }),
+  });
   cleanups.push(() => server.close());
   const call = async <T = unknown>(method: string, path: string, body?: unknown) => {
     const response = await fetch(`${server.url}/api${path}`, {
@@ -39,7 +47,7 @@ async function boot(dataFolder = newFolder()) {
       expect(last.status).not.toBe('streaming');
       return last;
     });
-  return { engine, server, dataFolder, call, bots, messages, send, settled };
+  return { engine, arxiv, library, server, dataFolder, call, bots, messages, send, settled };
 }
 type App = Awaited<ReturnType<typeof boot>>;
 
@@ -250,11 +258,166 @@ describe('chats', () => {
 });
 
 describe('papers', () => {
+  const LINK = 'https://arxiv.org/abs/2405.20233';
+  const add = (app: App, id: string, link: string) => app.call<Message & { error: { code: string } }>('POST', `/bots/${id}/papers`, { link });
+
+  it('adds a linked paper before replying, and lets only that chat read it', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, `What does ${LINK} claim?`);
+    await vi.waitFor(() => expect(app.engine.turns).toHaveLength(1));
+    const [user, bot] = (await app.messages(id)).messages;
+    expect(user!.parts).toMatchObject([
+      { type: 'text' },
+      { type: 'paper', paper: { arxivId: '2405.20233', version: 2, title: 'Grokfast: Accelerated Grokking', authors: ['Jaerin Lee', 'Kyoung Mu Lee'], abstractOnly: false } },
+    ]);
+    expect(bot!.parts[0]).toMatchObject({ type: 'activity', label: 'Getting the paper from arXiv', state: 'done' });
+    const [paper] = app.library.papers(app.engine.turns[0]!.chatId);
+    expect(paper!.abstract).toBe('About $\\times 50$ & more.');
+    expect(paper!.sections.map((section) => section.title)).toEqual(['1 Introduction', '2 Method', '2.1 Filter Design', 'References']);
+    expect(paper!.sections[0]!.text).toMatch(/^Grokking is \$\\times 50\$ slower\. \[Note: A footnote\.\]/);
+    expect(paper!.sections[2]!.text).toBe('We amplify slow gradients with a window of 100.\n\n$$g=h$$\n\nName | Steps\nGrokfast | 790');
+    expect(JSON.stringify(paper)).not.toMatch(/junk|Report an issue|Site footer|Contents/);
+    const other = (await app.call<Bot>('POST', '/bots', newBot)).body;
+    await app.send(other.id, 'hi');
+    expect(app.library.papers(app.engine.turns[1]!.chatId)).toEqual([]);
+  });
+
+  it('adds a paper without asking the bot anything', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    const added = await add(app, id, LINK);
+    expect(added).toMatchObject({ status: 201, body: { sender: 'user', status: 'complete', parts: [{ type: 'paper' }] } });
+    expect(app.engine.turns).toEqual([]);
+    expect((await scout(app)).lastMessage?.text).toBe('Added Grokfast: Accelerated Grokking');
+    expect(await add(app, id, `${LINK}v2`)).toMatchObject({ status: 409, body: { error: { code: 'already_added' } } });
+  });
+
+  it.each([
+    'https://arxiv.org/abs/2405.20233v2', 'http://www.arxiv.org/pdf/2405.20233v2.pdf', 'arxiv.org/html/2405.20233v2',
+    'https://arxiv.org/pdf/2405.20233',
+  ])('accepts %s, and reuses a saved version', async (link) => {
+    const app = await boot();
+    const other = (await app.call<Bot>('POST', '/bots', newBot)).body;
+    await add(app, other.id, 'https://arxiv.org/abs/2405.20233');
+    const before = app.arxiv.requests.length;
+    expect((await add(app, (await scout(app)).id, link)).status).toBe(201);
+    expect(app.arxiv.requests.slice(before).filter((url) => url.includes('/html/'))).toEqual([]);
+  });
+
+  it.each([['1412.6980', 'an empty web page'], ['math/0211159', 'no web page']])('saves the abstract of %s, which has %s', async (paperId) => {
+    const app = await boot();
+    const { id } = await scout(app);
+    expect((await add(app, id, `https://arxiv.org/abs/${paperId}`)).body.parts).toMatchObject([{ paper: { arxivId: paperId, abstractOnly: true } }]);
+  });
+
+  it('explains links that do not work', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    expect(await add(app, id, 'https://example.com/abs/2405.20233')).toMatchObject({ status: 400, body: { error: { code: 'bad_link' } } });
+    expect(await add(app, id, 'https://arxiv.org/abs/2405.99999')).toMatchObject({ status: 404, body: { error: { code: 'paper_not_found' } } });
+    expect(await add(app, id, `${LINK}v99`)).toMatchObject({ status: 404 });
+    app.arxiv.offline = true;
+    expect(await add(app, id, LINK)).toMatchObject({ status: 503, body: { error: { code: 'arxiv_unavailable' } } });
+    await app.send(id, `Read ${LINK}`);
+    expect(await app.settled(id)).toMatchObject({ status: 'failed', error: { code: 'arxiv_unavailable' } });
+    expect(app.engine.turns).toEqual([]);
+    expect((await app.send(id, [1, 2, 3, 4, 5, 6].map((n) => `https://arxiv.org/abs/2405.0000${n}`).join(' '))).status).toBe(400);
+  });
+
+  it('counts only new papers towards the limit', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    const ids = [1, 2, 3, 4, 5, 6].map((n) => `2405.0000${n}`);
+    for (const paper of ids) app.arxiv.papers.set(paper, { version: 1, title: paper });
+    const links = ids.map((paper) => `https://arxiv.org/abs/${paper}`);
+    await add(app, id, links[0]!);
+    expect((await app.send(id, links.join(' '))).status).toBe(202);
+  });
+
+  it('keeps the papers it got when another link fails', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, `Compare ${LINK} and https://arxiv.org/abs/2405.99999`);
+    expect(await app.settled(id)).toMatchObject({ status: 'failed', error: { code: 'paper_not_found' } });
+    expect((await app.messages(id)).messages[0]!.parts).toMatchObject([{ type: 'text' }, { type: 'paper' }]);
+    await app.send(id, `Just ${LINK}`);
+    await vi.waitFor(() => expect(app.engine.turns).toHaveLength(1));
+  });
+
+  it.each(['delete', 'start fresh', 'close'])('saves no stray paper after %s during a download', async (action) => {
+    const app = await boot();
+    const { id } = await scout(app);
+    let release = () => {};
+    app.arxiv.hold = new Promise((resolve) => (release = resolve));
+    const adding = action === 'close' ? app.send(id, LINK) : add(app, id, LINK);
+    await vi.waitFor(() => expect(app.arxiv.requests).toHaveLength(1));
+    if (action === 'delete') await app.call('DELETE', `/bots/${id}`);
+    if (action === 'start fresh') await app.call('POST', `/bots/${id}/start-fresh`);
+    if (action !== 'close') release();
+    await adding;
+    await app.server.close();
+    release();
+    const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
+    expect(db.prepare('SELECT count(*) AS n FROM papers').get()!.n).toBe(0);
+    db.close();
+  });
+
+  it('cancels a linked download when Outpost closes', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.arxiv.hold = new Promise(() => {});
+    await app.send(id, LINK);
+    await vi.waitFor(() => expect(app.arxiv.signals).toHaveLength(1));
+    await app.server.close();
+    expect(app.arxiv.signals[0]!.aborted).toBe(true);
+  });
+
   it('leaves nothing attached to a long-lived signal after a download', async () => {
     const { signal } = new AbortController();
     const arxiv = new Arxiv({ gapMs: 1, fetch: new FakeArxiv().fetch });
     for (let n = 0; n < 3; n++) await arxiv.describe({ id: '2405.20233', version: null }, signal);
     expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+  });
+
+  it('stops while fetching a paper', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.arxiv.hold = new Promise(() => {});
+    await app.send(id, `Read ${LINK}`);
+    await app.call('POST', `/bots/${id}/stop`);
+    expect((await app.settled(id)).status).toBe('stopped');
+    expect(app.engine.turns).toEqual([]);
+    app.arxiv.hold = null;
+    await app.send(id, `Read ${LINK} again`);
+    await vi.waitFor(() => expect(app.engine.turns).toHaveLength(1));
+  });
+
+  it('drops a paper that arrives after the chat was started fresh', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    let release = () => {};
+    app.arxiv.hold = new Promise((resolve) => (release = resolve));
+    const adding = add(app, id, LINK);
+    await vi.waitFor(() => expect(app.arxiv.requests).toHaveLength(1));
+    await app.call('POST', `/bots/${id}/start-fresh`);
+    release();
+    expect((await adding).status).toBe(409);
+    expect((await app.messages(id)).messages).toEqual([]);
+  });
+
+  it('forgets papers on start fresh and removes unused ones on delete', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await add(app, id, LINK);
+    await app.call('POST', `/bots/${id}/start-fresh`);
+    await app.send(id, 'hi');
+    expect(app.library.papers(app.engine.turns[0]!.chatId)).toEqual([]);
+    await app.call('DELETE', `/bots/${id}`);
+    await app.server.close();
+    const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
+    expect(db.prepare('SELECT count(*) AS n FROM papers').get()!.n).toBe(0);
+    db.close();
   });
 
   it('spaces out requests to arXiv', async () => {
@@ -264,6 +427,20 @@ describe('papers', () => {
     const signal = new AbortController().signal;
     await Promise.all(['2405.20233', '1412.6980'].map((id) => arxiv.describe({ id, version: null }, signal)));
     expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(38);
+  });
+
+  it('upgrades a data folder from before papers', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, 'old message'); app.engine.finish(); await app.settled(id);
+    await app.server.close();
+    const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
+    db.exec('DROP TABLE conversation_papers; DROP TABLE papers; PRAGMA user_version = 1');
+    db.close();
+    const again = await boot(app.dataFolder);
+    expect(await again.bots()).toHaveLength(1);
+    expect((await add(again, id, LINK)).status).toBe(201);
+    expect((await again.messages(id)).messages).toHaveLength(3);
   });
 });
 
@@ -287,6 +464,18 @@ describe('retry', () => {
     const done = await again.settled(id);
     expect([done.id, done.status, done.error, messageText(done.parts)]).toEqual([cut.id, 'complete', null, 'Whole']);
     expect((await again.messages(id)).messages).toHaveLength(4);
+  });
+
+  it('fetches the paper again after a failure', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.arxiv.offline = true;
+    await app.send(id, 'Read https://arxiv.org/abs/2405.20233');
+    const failed = await app.settled(id);
+    app.arxiv.offline = false;
+    await retry(app, id, failed.id);
+    await vi.waitFor(() => expect(app.engine.turns).toHaveLength(1));
+    expect((await app.messages(id)).messages[0]!.parts).toHaveLength(2);
   });
 
   it('refuses finished, older or busy replies', async () => {
@@ -397,7 +586,7 @@ describe('local security', () => {
     const app = await boot();
     const folder = newFolder();
     await expect(startServer({
-      port: Number(new URL(app.server.url).port), dataFolder: folder, engine: new FakeEngine(), log: () => {},
+      port: Number(new URL(app.server.url).port), dataFolder: folder, createEngine: () => new FakeEngine(), log: () => {},
     })).rejects.toThrow(/already be running/);
     expect(() => statSync(folder)).toThrow();
   });
