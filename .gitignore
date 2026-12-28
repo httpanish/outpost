@@ -1,0 +1,5 @@
+node_modules/
+dist/
+assets/placeholder/
+test-results/
+playwright-report/
