@@ -146,7 +146,22 @@ export class Database {
     };
   }
 
-  saveReply(message: Message): void {
+  /** The user's message that a reply answers. */
+  questionFor(conversationId: string, reply: Message): Message {
+    return toMessage(this.get(
+      "SELECT * FROM messages WHERE conversation_id = ? AND sender = 'user' AND seq < ? ORDER BY seq DESC LIMIT 1",
+      conversationId, reply.seq,
+    )!);
+  }
+
+  lastReply(conversationId: string): Message | null {
+    const row = this.get(
+      "SELECT * FROM messages WHERE conversation_id = ? AND sender = 'bot' ORDER BY seq DESC LIMIT 1", conversationId,
+    );
+    return row ? toMessage(row) : null;
+  }
+
+  saveMessage(message: Message): void {
     this.run(
       'UPDATE messages SET parts = ?, status = ?, error = ?, revision = ? WHERE id = ?',
       JSON.stringify(message.parts), message.status,

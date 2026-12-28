@@ -111,6 +111,15 @@ const checks: Record<string, () => Promise<void>> = {
     for (const name of ['hook', 'server', 'command']) expect(!existsSync(marker(name)), `${name} ran`);
     await engine.shutdown();
   },
+  async 'gives up when offline'() {
+    const dead = 'http://127.0.0.1:1';
+    const { engine } = newEngine('offline', { ...process.env, HTTPS_PROXY: dead, https_proxy: dead });
+    const result = await run(engine, turn('hi'));
+    if (result.sessionId) sessions.delete(result.sessionId);
+    expect(result.end.error?.code === 'offline', JSON.stringify(result.end));
+    await engine.shutdown();
+    await engine.deleteSession(result.sessionId!);
+  },
   async 'reports signed out'() {
     const config = join(root, 'empty-config');
     await mkdir(config);

@@ -246,6 +246,42 @@ describe('chats', () => {
   });
 });
 
+describe('retry', () => {
+  const retry = (app: App, id: string, messageId: string) => app.call('POST', `/bots/${id}/messages/${messageId}/retry`);
+
+  it('answers an interrupted message again, in place', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, 'first'); app.engine.say('one'); app.engine.finish(); await app.settled(id);
+    await app.send(id, 'second'); app.engine.say('Half');
+    await app.server.close();
+    const again = await boot(app.dataFolder);
+    const cut = (await again.messages(id)).messages.at(-1)!;
+    expect(cut.status).toBe('interrupted');
+    expect((await retry(again, id, cut.id)).status).toBe(202);
+    expect(again.engine.turns[0]).toMatchObject({
+      text: 'second', sessionId: 'session-1', history: [{ from: 'user', text: 'first' }, { from: 'bot', text: 'one' }],
+    });
+    again.engine.say('Whole'); again.engine.finish();
+    const done = await again.settled(id);
+    expect([done.id, done.status, done.error, messageText(done.parts)]).toEqual([cut.id, 'complete', null, 'Whole']);
+    expect((await again.messages(id)).messages).toHaveLength(4);
+  });
+
+  it('refuses finished, older or busy replies', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, 'a'); app.engine.finish(-1, { outcome: 'failed', error: { code: 'unknown', message: 'x' } });
+    const older = await app.settled(id);
+    await app.send(id, 'b');
+    expect((await retry(app, id, older.id)).status).toBe(409);
+    app.engine.finish();
+    const finished = await app.settled(id);
+    expect((await retry(app, id, older.id)).status).toBe(409);
+    expect((await retry(app, id, finished.id)).status).toBe(409);
+  });
+});
+
 describe('live updates', () => {
   async function tab(app: App, id: string) {
     const feed = new ChatFeed(id, (query) => app.messages(id, query));

@@ -207,6 +207,10 @@ describe('failures', () => {
     ['offline', async function* () {
       yield init(); yield retry; yield assistant('m', [{ type: 'text', text: 'ECONNREFUSED' }], { error: 'server_error' }); yield failed;
     }, { code: 'offline' }],
+    ['offline for a while', async function* () {
+      yield init(); for (let attempt = 1; attempt <= 10; attempt++) yield { ...retry, attempt };
+      await new Promise(() => {}); // Claude Code would keep waiting.
+    }, { code: 'offline' }],
     ['model unavailable', async function* () {
       yield init(); yield assistant('m', [], { error: 'model_not_found' }); yield failed;
     }, { code: 'model_unavailable' }],

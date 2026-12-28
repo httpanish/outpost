@@ -92,22 +92,27 @@ export class Chats {
       const live = this.live.get(botId)?.message;
       return { user: existing.user, bot: live?.id === existing.bot.id ? live : existing.bot };
     }
-    if (this.closing) throw new RequestError(503, 'closing', 'Outpost is closing.');
-    if (this.live.has(botId) || this.changing.has(botId)) {
-      throw new RequestError(409, 'busy', `${bot.name} is still replying.`);
-    }
+    this.checkFree(bot);
     const conversation = this.db.activeConversation(botId);
-    const history = this.db.messages(conversation.id, HISTORY_MESSAGES).messages
-      .map((message) => ({ from: message.sender, text: messageText(message.parts) }))
-      .filter((message) => message.text);
     const exchange = this.db.addExchange(conversation.id, messageId, text);
-    const live: LiveReply = { message: exchange.bot, saveTimer: undefined, finished: Promise.resolve() };
-    this.live.set(botId, live);
     this.emit({ type: 'message', botId, message: exchange.user });
-    this.emit({ type: 'message', botId, message: exchange.bot });
-    this.announce(botId);
-    live.finished = this.reply(bot, conversation, live, text, history);
+    this.begin(bot, conversation, exchange.user, exchange.bot);
     return exchange;
+  }
+
+  /** Answers the last message again, replacing a reply that failed or was cut off. */
+  retry(botId: string, replyId: string): Message {
+    const bot = this.bot(botId);
+    this.checkFree(bot);
+    const conversation = this.db.activeConversation(botId);
+    const last = this.db.lastReply(conversation.id);
+    if (last?.id !== replyId || (last.status !== 'failed' && last.status !== 'interrupted')) {
+      throw new RequestError(409, 'cannot_retry', "That reply can't be tried again.");
+    }
+    const reply: Message = { ...last, parts: [], status: 'streaming', error: null, revision: last.revision + 1 };
+    this.db.saveMessage(reply);
+    this.begin(bot, conversation, this.db.questionFor(conversation.id, reply), reply);
+    return reply;
   }
 
   /** Returns at once; the reply's end arrives as an event. */
@@ -123,9 +128,26 @@ export class Chats {
     await this.engine.shutdown();
   }
 
-  private async reply(
-    bot: StoredBot, conversation: Conversation, live: LiveReply, text: string, history: Turn['history'],
-  ): Promise<void> {
+  private checkFree(bot: StoredBot): void {
+    if (this.closing) throw new RequestError(503, 'closing', 'Outpost is closing.');
+    if (this.live.has(bot.id) || this.changing.has(bot.id)) {
+      throw new RequestError(409, 'busy', `${bot.name} is still replying.`);
+    }
+  }
+
+  private begin(bot: StoredBot, conversation: Conversation, question: Message, reply: Message): void {
+    const live: LiveReply = { message: reply, saveTimer: undefined, finished: Promise.resolve() };
+    this.live.set(bot.id, live);
+    this.emit({ type: 'message', botId: bot.id, message: reply });
+    this.announce(bot.id);
+    live.finished = this.reply(bot, conversation, live, question);
+  }
+
+  private async reply(bot: StoredBot, conversation: Conversation, live: LiveReply, question: Message): Promise<void> {
+    const text = messageText(question.parts);
+    const history: Turn['history'] = this.db.messages(conversation.id, HISTORY_MESSAGES, question.seq).messages
+      .map((message) => ({ from: message.sender, text: messageText(message.parts) }))
+      .filter((message) => message.text);
     try {
       const events = this.engine.send({
         chatId: conversation.id,
@@ -147,14 +169,14 @@ export class Chats {
           this.emit({ type: 'message-change', botId: bot.id, messageId: live.message.id, revision, change: event });
           live.saveTimer ??= setTimeout(() => {
             live.saveTimer = undefined;
-            this.db.saveReply(live.message);
+            this.db.saveMessage(live.message);
           }, SAVE_EVERY_MS);
         }
       }
     } catch (error) {
       this.log(`Reply failed: ${String(error)}`);
       this.finish(bot.id, live, 'failed', {
-        code: 'unknown', message: 'Something went wrong in Outpost. Send your message again.',
+        code: 'unknown', message: 'Something went wrong in Outpost. Try again.',
       });
     }
   }
@@ -174,7 +196,7 @@ export class Chats {
     clearTimeout(live.saveTimer);
     this.live.delete(botId);
     live.message = { ...live.message, status, error, revision: live.message.revision + 1 };
-    this.db.saveReply(live.message);
+    this.db.saveMessage(live.message);
     this.emit({ type: 'message', botId, message: live.message });
     this.announce(botId);
   }

@@ -9,13 +9,15 @@ export type EngineEvent =
   | { type: 'end'; outcome: Outcome; error?: EngineError };
 
 const RETRY_PART = 'connection-retry';
+/** About 20 seconds. Left alone, Claude Code retries for three minutes. */
+const OFFLINE_ATTEMPTS = 6;
 type Activity = Extract<Part, { type: 'activity' }>;
 
 /** Turns the SDK's messages for one reply into engine events. */
 export class Translator {
   /** Claude Code accepted the session. A failure before this can be retried safely. */
   started = false;
-  /** Set when the SDK would otherwise wait, possibly for hours, for a plan limit to reset. */
+  /** Set when the SDK would otherwise keep waiting: minutes when offline, hours for a plan limit. */
   gaveUpWaiting = false;
 
   private messageId = '';
@@ -48,6 +50,11 @@ export class Translator {
             return true;
           }
           this.unreachable = message.error_status === null;
+          if (this.unreachable && message.attempt >= OFFLINE_ATTEMPTS) {
+            this.gaveUpWaiting = true;
+            this.end(stopRequested ? 'stopped' : 'failed');
+            return true;
+          }
           this.showRetrying();
         }
         return false;

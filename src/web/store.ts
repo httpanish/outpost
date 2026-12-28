@@ -89,6 +89,7 @@ class Store {
   }
 
   startFresh = (id: string) => api<void>('POST', `/bots/${id}/start-fresh`);
+  retry = (id: string, messageId: string) => api<void>('POST', `/bots/${id}/messages/${messageId}/retry`);
   stop = (id: string) => api<void>('POST', `/bots/${id}/stop`);
 
   setDraft(botId: string, text: string): void {
