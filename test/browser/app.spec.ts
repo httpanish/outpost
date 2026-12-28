@@ -179,11 +179,26 @@ test('reconnects without a refresh after the server restarts', async ({ page, ap
   app.engine.say('Half');
   await expect(chat(page).getByText('Half')).toBeVisible();
   await app.server.close();
+  const engine = new FakeEngine();
   await expect(page.getByText('Reconnecting…')).toBeVisible();
-  const again = await startServer({ port: Number(new URL(app.server.url).port), dataFolder: app.dataFolder, engine: new FakeEngine() });
+  const again = await startServer({ port: Number(new URL(app.server.url).port), dataFolder: app.dataFolder, engine });
   await expect(page.getByText('Reconnecting…')).toHaveCount(0);
   await expect(chat(page).getByText('Outpost closed before this reply finished.')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect.poll(() => engine.turns[0]?.text).toBe('hello');
+  engine.say('Whole answer');
+  engine.finish();
+  await expect(chat(page).getByText('Whole answer')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0);
   await again.close();
+});
+
+test('signed-out replies lead to Settings and can be retried', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.finish(-1, { outcome: 'failed', error: { code: 'signed_out', message: 'Claude Code is signed out. Run `claude auth login` in a terminal, then try again.' } });
+  await expect(chat(page).getByRole('button', { name: 'Retry' })).toBeVisible();
+  await chat(page).getByRole('button', { name: 'Open Settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 });
 
 test('works at 400px wide, without placeholder images', async ({ page, app }) => {

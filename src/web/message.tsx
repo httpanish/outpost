@@ -1,9 +1,11 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { messageText, type Bot, type Message } from '../shared/types.ts';
+import { messageText, type Bot, type ErrorCode, type Message } from '../shared/types.ts';
 import { Character } from './character.tsx';
 import { errorText } from './format.ts';
+import { navigate } from './route.ts';
+import { store } from './store.ts';
 
 const PLUGINS = [remarkGfm];
 const COMPONENTS: Components = {
@@ -22,15 +24,20 @@ const NOTES: Partial<Record<Message['status'], string>> = {
   interrupted: 'Outpost closed before this reply finished.',
   failed: 'The reply failed.',
 };
+const FIXED_IN_SETTINGS: ErrorCode[] = ['not_installed', 'signed_out'];
 
 export const UserMessage = memo(({ message }: { message: Message }) => (
   <li className="from-user"><div className="bubble">{messageText(message.parts)}</div></li>
 ));
 
-export const BotMessage = memo(({ message, name, shape, colour }: { message: Message } & Pick<Bot, 'name' | 'shape' | 'colour'>) => {
+export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry }: {
+  message: Message;
+  botId: string;
+  /** Only the latest reply can be tried again. */
+  canRetry: boolean;
+} & Pick<Bot, 'name' | 'shape' | 'colour'>) => {
   const streaming = message.status === 'streaming';
   const parts = message.parts.filter((part) => part.type !== 'text' || part.text);
-  const note = message.error ? errorText(message.error) : NOTES[message.status];
   const waiting = streaming && !parts.some((part) => part.type === 'text' || part.state === 'running');
   return (
     <li className="from-bot">
@@ -47,11 +54,38 @@ export const BotMessage = memo(({ message, name, shape, colour }: { message: Mes
           ),
         )}
         {waiting && <p className="activity running">Thinking</p>}
-        {note && <p className={`note ${message.status}`}><WithCode text={note} /></p>}
+        <Ending message={message} botId={botId} canRetry={canRetry} />
       </div>
     </li>
   );
 });
+
+/** Says why a reply is incomplete, and offers the next step. */
+function Ending({ message, botId, canRetry }: { message: Message; botId: string; canRetry: boolean }) {
+  const [problem, setProblem] = useState('');
+  const { status, error } = message;
+  const note = error ? errorText(error) : NOTES[status];
+  if (!note) return null;
+  if (status === 'stopped') return <p className="note">{note}</p>;
+  const settings = error && FIXED_IN_SETTINGS.includes(error.code);
+  return (
+    <div className={`ending ${status}`}>
+      <p><WithCode text={note} /></p>
+      {(settings || canRetry) && (
+        <div className="ending-actions">
+          {settings && <button type="button" onClick={() => navigate('/settings')}>Open Settings</button>}
+          {canRetry && (
+            <button type="button" onClick={() => {
+              setProblem('');
+              store.retry(botId, message.id).catch((failure: Error) => setProblem(failure.message));
+            }}>Retry</button>
+          )}
+        </div>
+      )}
+      {problem && <p className="problem" role="alert">{problem}</p>}
+    </div>
+  );
+}
 
 /** Shows `commands` in plain text as code. */
 export function WithCode({ text }: { text: string }) {

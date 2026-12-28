@@ -170,9 +170,9 @@ Built from fixed text, then the bot's own fields:
 | `not_installed` | No executable found | Claude Code isn't installed. Install it, then check again in Settings. |
 | `signed_out` | `authentication_failed` | Claude Code is signed out. Run `claude auth login` in a terminal, then try again. |
 | `plan_limit` | `rate_limit`, or a rejected `rate_limit_event` | You've reached your Claude plan limit. It resets at *time*. |
-| `offline` | Retries end without any HTTP status | Outpost can't reach Claude. Check your internet connection. |
+| `offline` | Retries end without any HTTP status | Outpost can't reach Claude. Check your internet connection, then try again. |
 | `model_unavailable` | `model_not_found` | This model isn't available on your account. Choose another. |
-| `unknown` | Anything else | Claude stopped unexpectedly. Send your message again. |
+| `unknown` | Anything else | Claude stopped unexpectedly. Try again. |
 
 ### Setup check
 

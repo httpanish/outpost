@@ -53,6 +53,7 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
     await store.saveBot(bot.id, { model }).catch((error: Error) => setProblem(error.message));
   }
 
+  const lastReply = messages.findLast((message) => message.sender === 'bot')?.id;
   return (
     <section className="chat" aria-label={`Chat with ${bot.name}`}>
       <header className="chat-header">
@@ -89,7 +90,7 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
             message.sender === 'user' ? (
               <UserMessage key={message.id} message={message} />
             ) : (
-              <BotMessage key={message.id} message={message} name={bot.name} shape={bot.shape} colour={bot.colour} />
+              <BotMessage key={message.id} message={message} botId={bot.id} canRetry={message.id === lastReply} name={bot.name} shape={bot.shape} colour={bot.colour} />
             ),
           )}
         </ol>
