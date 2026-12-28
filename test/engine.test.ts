@@ -1,0 +1,260 @@
+import { mkdtempSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { createEngine, type EngineEvent, type Turn } from '../src/engine/index.ts';
+import { applyChange, messageText, type Part } from '../src/shared/types.ts';
+import {
+  aborted, assistant, block, delta, fakeClaude, init, ok, reply, start, type Script,
+} from './fake-claude.ts';
+
+const turn = (over: Partial<Turn> = {}): Turn => ({
+  chatId: 'chat', sessionId: null, text: 'hello', model: 'sonnet',
+  bot: { name: 'Scout', role: 'Research', instructions: 'Be brief.' }, history: [], ...over,
+});
+
+/** A folder holding a `claude` command that answers the setup questions. */
+function installClaude(version = '2.1.358', auth = '{"loggedIn":true,"subscriptionType":"pro","email":"a@b.c"}', code = 0) {
+  const dir = mkdtempSync(join(tmpdir(), 'outpost-bin-'));
+  const file = join(dir, 'claude');
+  writeFileSync(file, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo '${version} (Claude Code)'; else echo '${auth}'; exit ${code}; fi\n`);
+  chmodSync(file, 0o755);
+  return dir;
+}
+
+function setup(script: Script, over: Partial<Parameters<typeof createEngine>[0]> = {}) {
+  const claude = fakeClaude(script);
+  const engine = createEngine({
+    workspace: join(mkdtempSync(join(tmpdir(), 'outpost-ws-')), 'workspace'),
+    query: claude.query,
+    env: { PATH: `${installClaude()}:/usr/bin:/bin`, HOME: '/nonexistent', ANTHROPIC_API_KEY: 'secret' },
+    log: () => {},
+    ...over,
+  });
+  return { engine, sessions: claude.sessions };
+}
+
+async function collect(events: AsyncIterable<EngineEvent>, onEvent?: (event: EngineEvent) => void) {
+  let parts: Part[] = [];
+  const all: EngineEvent[] = [];
+  for await (const event of events) {
+    all.push(event);
+    if (event.type === 'part' || event.type === 'text' || event.type === 'remove') parts = applyChange(parts, event);
+    onEvent?.(event);
+  }
+  const ends = all.filter((event) => event.type === 'end');
+  expect(ends).toHaveLength(1);
+  return { parts, text: messageText(parts), end: ends[0]!, all };
+}
+
+describe('replies', () => {
+  it('streams text and reports the session', async () => {
+    const { engine } = setup(async function* () { yield init('abc'); yield* reply('Hello there'); yield ok; });
+    const result = await collect(engine.send(turn()));
+    expect(result.text).toBe('Hello there');
+    expect(result.all[0]).toEqual({ type: 'session', sessionId: 'abc' });
+    expect(result.all.filter((e) => e.type === 'text').length).toBeGreaterThan(1);
+    expect(result.end).toEqual({ type: 'end', outcome: 'complete' });
+  });
+
+  it('shows a web search as activity, with its query', async () => {
+    const { engine } = setup(async function* () {
+      yield init();
+      yield start('m1');
+      yield block(0, { type: 'tool_use', id: 't1', name: 'WebSearch', input: {} });
+      yield assistant('m1', [{ type: 'tool_use', id: 't1', name: 'WebSearch', input: { query: 'grokking' } }]);
+      yield { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: '…' }] } };
+      yield* reply('Found it', 'm2');
+      yield ok;
+    });
+    const { parts } = await collect(engine.send(turn()));
+    expect(parts).toMatchObject([
+      { type: 'activity', label: 'Searching the web', detail: 'grokking', state: 'done' },
+      { type: 'text', text: 'Found it' },
+    ]);
+  });
+
+  it('removes text that Claude Code replaces', async () => {
+    const { engine } = setup(async function* () {
+      yield init(); yield* reply('Old', 'm1');
+      yield assistant('m2', [{ type: 'text', text: 'New' }], { supersedes: ['u-m1'] });
+      yield ok;
+    });
+    expect((await collect(engine.send(turn()))).text).toBe('New');
+  });
+});
+
+describe('sessions', () => {
+  const echo: Script = async function* ({ text, session }) {
+    yield init(session.options.resume ?? 's1'); yield* reply(text); yield ok;
+  };
+
+  it('keeps one process per chat and switches model between messages', async () => {
+    const { engine, sessions } = setup(echo);
+    await collect(engine.send(turn()));
+    await collect(engine.send(turn({ sessionId: 's1', model: 'opus' })));
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.models).toEqual(['sonnet', 'opus']);
+  });
+
+  it('reopens with the new instructions after they change', async () => {
+    const { engine, sessions } = setup(echo);
+    await collect(engine.send(turn()));
+    await collect(engine.send(turn({ sessionId: 's1', bot: { name: 'Scout', role: 'Research', instructions: 'Rhyme.' } })));
+    expect(sessions).toHaveLength(2);
+    expect(sessions[0]!.closed).toBe(true);
+    expect(sessions[1]!.options.resume).toBe('s1');
+    expect(JSON.stringify(sessions[1]!.options.systemPrompt)).toContain('Rhyme.');
+  });
+
+  it('closes an idle process, then resumes', async () => {
+    const { engine, sessions } = setup(echo, { idleMs: 10 });
+    await collect(engine.send(turn()));
+    await vi.waitFor(() => expect(sessions[0]!.closed).toBe(true));
+    await collect(engine.send(turn({ sessionId: 's1' })));
+    expect(sessions[1]!.options.resume).toBe('s1');
+  });
+
+  it('starts again with recent history when the session is gone', async () => {
+    const { engine, sessions } = setup(async function* ({ session, text }) {
+      if (session.options.resume) {
+        yield { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['No conversation found'] };
+        return;
+      }
+      yield init('fresh'); yield* reply(text); yield ok;
+    });
+    const history = Array.from({ length: 25 }, (_, i) => ({ from: 'user' as const, text: `note-${i}.` }));
+    const result = await collect(engine.send(turn({ sessionId: 'gone', history, text: 'and now?' })));
+    expect(result.end).toMatchObject({ outcome: 'complete' });
+    expect(result.all).toContainEqual({ type: 'session', sessionId: 'fresh' });
+    const prompt = sessions[1]!.prompts[0]!;
+    expect(prompt).not.toContain('note-4.');
+    expect(prompt).toContain('note-5.');
+    expect(prompt.trimEnd().endsWith('and now?')).toBe(true);
+  });
+
+  it('shortens a very long message rather than dropping all history', async () => {
+    const { engine, sessions } = setup(echo);
+    await collect(engine.send(turn({ history: [{ from: 'user', text: 'START' + 'x'.repeat(40_000) }], text: 'and now?' })));
+    const prompt = sessions[0]!.prompts[0]!;
+    expect(prompt).toContain('START');
+    expect(prompt.length).toBeLessThan(31_000);
+  });
+
+  it('locks sessions down and hides API keys', async () => {
+    const { engine, sessions } = setup(echo);
+    await collect(engine.send(turn()));
+    expect(sessions[0]!.options).toMatchObject({
+      tools: ['WebSearch'], allowedTools: ['WebSearch'], permissionMode: 'dontAsk',
+      settingSources: [], strictMcpConfig: true, extraArgs: { restricted: null },
+    });
+    expect(sessions[0]!.options.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+  });
+
+  it('refuses a second message during a reply', async () => {
+    const { engine } = setup(echo);
+    const first = collect(engine.send(turn()));
+    expect(() => engine.send(turn())).toThrow();
+    await first;
+  });
+});
+
+describe('stopping', () => {
+  it('keeps partial text and accepts another message', async () => {
+    const { engine } = setup(async function* ({ text, stopped }) {
+      yield init();
+      if (text === 'next') { yield* reply('Next'); yield ok; return; }
+      yield start('m1'); yield block(0, { type: 'text', text: '' }); yield delta(0, 'Part');
+      await stopped;
+      yield aborted;
+    });
+    const result = await collect(engine.send(turn()), (e) => { if (e.type === 'text') void engine.stop('chat'); });
+    expect(result.text).toBe('Part');
+    expect(result.end).toEqual({ type: 'end', outcome: 'stopped' });
+    expect((await collect(engine.send(turn({ text: 'next', sessionId: 's1' })))).text).toBe('Next');
+  });
+
+  it('gives up waiting and closes the process', async () => {
+    const { engine, sessions } = setup(async function* () { yield init(); await new Promise(() => {}); }, { stopTimeoutMs: 20 });
+    const result = await collect(engine.send(turn()), (e) => { if (e.type === 'session') void engine.stop('chat'); });
+    expect(result.end).toMatchObject({ outcome: 'stopped' });
+    expect(sessions[0]!.closed).toBe(true);
+  });
+
+  it('stops before the process has opened, and ignores idle chats', async () => {
+    const { engine } = setup(async function* () { yield init(); await new Promise(() => {}); }, { stopTimeoutMs: 20 });
+    await engine.stop('nobody');
+    const result = collect(engine.send(turn()));
+    await engine.stop('chat');
+    expect((await result).end).toMatchObject({ outcome: 'stopped' });
+  });
+});
+
+describe('failures', () => {
+  const failed = { type: 'result', subtype: 'success', is_error: true, terminal_reason: 'api_error' };
+  const retry = { type: 'system', subtype: 'api_retry', attempt: 1, error_status: null, error: 'unknown' };
+  const cases: [string, Script, object][] = [
+    ['signed out', async function* () {
+      yield init(); yield assistant('m', [{ type: 'text', text: 'Not logged in' }], { error: 'authentication_failed' }); yield failed;
+    }, { code: 'signed_out' }],
+    ['plan limit', async function* () {
+      yield init(); yield { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000 } };
+      yield assistant('m', [], { error: 'rate_limit' }); yield failed;
+    }, { code: 'plan_limit', resetsAt: 1_800_000_000_000 }],
+    ['waiting for a plan limit', async function* () {
+      yield init(); yield { ...retry, error_status: 429, usage_limit: { resets_at: 1_800_000_000 } }; await new Promise(() => {});
+    }, { code: 'plan_limit', resetsAt: 1_800_000_000_000 }],
+    ['offline', async function* () {
+      yield init(); yield retry; yield assistant('m', [{ type: 'text', text: 'ECONNREFUSED' }], { error: 'server_error' }); yield failed;
+    }, { code: 'offline' }],
+    ['model unavailable', async function* () {
+      yield init(); yield assistant('m', [], { error: 'model_not_found' }); yield failed;
+    }, { code: 'model_unavailable' }],
+    ['crash', async function* () { yield init(); throw new Error('raw detail'); }, { code: 'unknown' }],
+  ];
+  it.each(cases)('%s', async (_name, script, error) => {
+    const { engine } = setup(script);
+    const result = await collect(engine.send(turn()));
+    expect(result.end).toMatchObject({ outcome: 'failed', error });
+    expect(result.parts).toEqual([]);
+    expect(JSON.stringify(result.end)).not.toContain('raw detail');
+  });
+
+  it('reports a missing Claude Code', async () => {
+    const { engine } = setup(async function* () {}, { env: { PATH: '/nonexistent', HOME: '/nonexistent' } });
+    expect((await collect(engine.send(turn()))).end).toMatchObject({ error: { code: 'not_installed' } });
+    expect(await engine.status()).toMatchObject({ installed: false });
+  });
+
+  it('shows retrying, then clears it when the connection returns', async () => {
+    const { engine } = setup(async function* () { yield init(); yield retry; yield* reply('Back'); yield ok; });
+    const result = await collect(engine.send(turn()));
+    expect(result.all).toContainEqual({ type: 'part', part: expect.objectContaining({ label: 'Connection problem, retrying' }) });
+    expect(result.parts).toMatchObject([{ type: 'text', text: 'Back' }]);
+  });
+});
+
+describe('setup check', () => {
+  const env = (dir: string) => ({ env: { PATH: `${dir}:/usr/bin:/bin`, HOME: '/nonexistent' } });
+  it('reads version, sign-in and plan, and nothing personal', async () => {
+    const { engine } = setup(async function* () {});
+    expect(await engine.status()).toEqual({ installed: true, version: '2.1.358', versionTested: true, signedIn: true, plan: 'pro' });
+  });
+  it('understands signed out and old versions', async () => {
+    const { engine } = setup(async function* () {}, env(installClaude('2.0.99', '{"loggedIn":false}', 1)));
+    expect(await engine.status()).toMatchObject({ versionTested: false, signedIn: false, plan: null });
+  });
+  it('finds ~/.local/bin/claude', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'outpost-home-'));
+    mkdirSync(join(home, '.local/bin'), { recursive: true });
+    writeFileSync(join(home, '.local/bin/claude'), '#!/bin/sh\necho 2.1.400\n', { mode: 0o755 });
+    const { engine } = setup(async function* () {}, { env: { PATH: '/nonexistent', HOME: home } });
+    expect(await engine.status()).toMatchObject({ installed: true, version: '2.1.400', signedIn: null });
+  });
+  it('offers short model names only', async () => {
+    const { engine, sessions } = setup(async function* () {});
+    expect(await engine.models()).toEqual([{ id: 'sonnet', name: 'Sonnet 5.6' }]);
+    expect(sessions[0]!.prompts).toEqual([]);
+    expect(sessions[0]!.closed).toBe(true);
+  });
+});
