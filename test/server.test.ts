@@ -6,13 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startServer, type RunningServer } from '../src/server/server.ts';
-import { messageText, type Bot, type Message, type MessagePage, type ServerEvent } from '../src/shared/types.ts';
+import { messageText, type Bot, type Message, type ChatPage, type PaperStatus, type ServerEvent } from '../src/shared/types.ts';
 import { Arxiv } from '../src/server/arxiv.ts';
+import { OpenAlex } from '../src/server/openalex.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { Library } from '../src/engine/index.ts';
 import { ChatFeed } from '../src/web/chat-feed.ts';
 import { FakeArxiv } from './fake-arxiv.ts';
 import { FakeEngine } from './fake-engine.ts';
+import { FakeOpenAlex, GROKFAST } from './fake-openalex.ts';
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -22,11 +24,14 @@ const newFolder = () => join(mkdtempSync(join(tmpdir(), 'outpost-test-')), 'data
 async function boot(dataFolder = newFolder()) {
   const engine = new FakeEngine();
   const arxiv = new FakeArxiv();
+  const openAlex = new FakeOpenAlex();
+  const logged: string[] = [];
   let library!: Library;
   const server: RunningServer = await startServer({
-    port: 0, dataFolder, log: () => {},
+    port: 0, dataFolder, log: (message) => logged.push(message),
     createEngine: (given) => { library = given; return engine; },
     arxiv: new Arxiv({ fetch: arxiv.fetch, gapMs: 0 }),
+    openAlex: new OpenAlex({ fetch: openAlex.fetch }),
   });
   cleanups.push(() => server.close());
   const call = async <T = unknown>(method: string, path: string, body?: unknown) => {
@@ -38,7 +43,7 @@ async function boot(dataFolder = newFolder()) {
     return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
   };
   const bots = async () => (await call<Bot[]>('GET', '/bots')).body;
-  const messages = async (id: string, query = '') => (await call<MessagePage>('GET', `/bots/${id}/messages${query}`)).body;
+  const messages = async (id: string, query = '') => (await call<ChatPage>('GET', `/bots/${id}/messages${query}`)).body;
   const send = (id: string, text: string, messageId: string = randomUUID()) =>
     call<{ user: Message; bot: Message }>('POST', `/bots/${id}/messages`, { id: messageId, text });
   const settled = (id: string) =>
@@ -47,7 +52,7 @@ async function boot(dataFolder = newFolder()) {
       expect(last.status).not.toBe('streaming');
       return last;
     });
-  return { engine, arxiv, library, server, dataFolder, call, bots, messages, send, settled };
+  return { engine, arxiv, openAlex, logged, library, server, dataFolder, call, bots, messages, send, settled };
 }
 type App = Awaited<ReturnType<typeof boot>>;
 
@@ -211,7 +216,7 @@ describe('chats', () => {
     const { id } = await scout(app);
     await app.send(id, 'secret'); app.engine.say('partial');
     expect((await app.call('POST', `/bots/${id}/start-fresh`)).status).toBe(204);
-    expect(await app.messages(id)).toEqual({ messages: [], hasMore: false });
+    expect(await app.messages(id)).toEqual({ messages: [], hasMore: false, statuses: [] });
     expect(app.engine.deleted).toEqual([]);
     await app.send(id, 'new');
     expect(app.engine.turns[1]).toMatchObject({ sessionId: null, history: [] });
@@ -484,12 +489,297 @@ describe('papers', () => {
     await app.send(id, 'old message'); app.engine.finish(); await app.settled(id);
     await app.server.close();
     const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
-    db.exec('DROP TABLE conversation_papers; DROP TABLE papers; PRAGMA user_version = 1');
+    db.exec('DROP TABLE paper_statuses; DROP TABLE conversation_papers; DROP TABLE papers; PRAGMA user_version = 1');
     db.close();
     const again = await boot(app.dataFolder);
     expect(await again.bots()).toHaveLength(1);
     expect((await add(again, id, LINK)).status).toBe(201);
     expect((await again.messages(id)).messages).toHaveLength(3);
+  });
+});
+
+describe('paper search by a bot', () => {
+  async function asked() {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, 'Find papers');
+    const { chatId } = app.engine.turns[0]!;
+    return { app, id, chatId, search: (query: string) => app.library.search(chatId, query) };
+  }
+
+  it('returns arXiv papers, with the year from their number', async () => {
+    const { app, search } = await asked();
+    app.openAlex.results = [GROKFAST, { title: 'The Large-N Limit', arxiv: 'hep-th/9711200', citations: 9, pulled: true }];
+    expect(await search('faster & "grokking"')).toEqual([
+      {
+        arxivId: '2405.20233', title: GROKFAST.title, year: 2024, citations: 61, notice: 'none',
+        authors: ['Jaerin Lee', 'Bong Gyun Kang', 'Kihoon Kim', 'Kyoung Mu Lee'], abstract: 'One the puzzling of the grokking',
+      },
+      { arxivId: 'hep-th/9711200', title: 'The Large-N Limit', year: 1997, citations: 9, notice: 'withdrawn', authors: [], abstract: null },
+    ]);
+    const [url] = app.openAlex.requests;
+    expect(url!.origin).toBe('https://api.openalex.org');
+    expect(url!.searchParams.get('search')).toBe('faster & "grokking"');
+    expect(url!.searchParams.get('include_pulled')).toBe('true');
+    expect(app.openAlex.userAgents).toEqual(['Outpost/0.1']);
+  });
+
+  it('skips repeats and papers without an arXiv number, and stops at 8', async () => {
+    const { app, search } = await asked();
+    const many = Array.from({ length: 12 }, (_, n) => ({ title: `Paper ${n}`, arxiv: `2401.000${n + 10}` }));
+    app.openAlex.results = [GROKFAST, { title: 'Lost' }, { ...GROKFAST, arxiv: '2405.20233v1' }, ...many];
+    const titles = (await search('x')).map((paper) => paper.title);
+    expect(titles).toEqual([GROKFAST.title, ...many.slice(0, 7).map((paper) => paper.title)]);
+  });
+
+  it('allows 3 searches in a reply', async () => {
+    const { app, id, search } = await asked();
+    for (let n = 0; n < 3; n++) expect(await search('x')).toEqual([]);
+    await expect(search('x')).rejects.toThrow('up to 3 times');
+    expect(app.openAlex.searches()).toHaveLength(3);
+    app.engine.finish();
+    await app.settled(id);
+    await expect(search('x')).rejects.toThrow('no longer replying');
+    await app.send(id, 'More');
+    expect(await search('x')).toEqual([]);
+  });
+
+  it('explains failures to the bot, and keeps the query out of the log', async () => {
+    const { app, search } = await asked();
+    app.openAlex.offline = true;
+    await expect(search('secret topic')).rejects.toThrow("Paper search isn't available right now. Search the web instead.");
+    app.openAlex.offline = false;
+    app.openAlex.busy = true;
+    await expect(search('secret topic')).rejects.toThrow("isn't available right now");
+    expect(app.logged.join()).toContain('OpenAlex');
+    expect(app.logged.join()).not.toContain('secret');
+  });
+
+  it('stops asking once the daily allowance is used, until it refills', async () => {
+    const { app, id, search } = await asked();
+    cleanups.push(() => vi.useRealTimers());
+    vi.useFakeTimers({ toFake: ['Date'] });
+    app.openAlex.refillsIn = 600;
+    await expect(search('x')).rejects.toThrow('daily limit');
+    app.openAlex.refillsIn = null;
+    await expect(search('x')).rejects.toThrow('daily limit');
+    expect(app.openAlex.searches()).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 601_000);
+    expect(await search('x')).toEqual([]);
+    app.engine.finish();
+    await app.settled(id);
+  });
+
+  it('is cancelled by Stop', async () => {
+    const { app, id, search } = await asked();
+    app.openAlex.hold = new Promise(() => {});
+    const searching = search('x').catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(app.openAlex.requests).toHaveLength(1));
+    await app.call('POST', `/bots/${id}/stop`);
+    expect(await searching).toContain('no longer replying');
+    expect((await app.settled(id)).status).toBe('stopped');
+  });
+});
+
+describe('paper search by the user', () => {
+  type Found = { arxivId: string; added: boolean }[] & { error: { code: string; message: string } };
+  const search = (app: App, id: string, query: string) =>
+    app.call<Found>('GET', `/bots/${id}/papers/search?query=${encodeURIComponent(query)}`);
+
+  it('marks papers already in the chat, and asks the bot nothing', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.openAlex.results = [GROKFAST, { title: 'Adam', arxiv: '1412.6980' }];
+    await app.call('POST', `/bots/${id}/papers`, { link: '1412.6980' });
+    const found = await search(app, id, ' fast & slow ');
+    expect(found.status).toBe(200);
+    expect(found.body.map(({ arxivId, added }) => [arxivId, added])).toEqual([['2405.20233', false], ['1412.6980', true]]);
+    expect(app.openAlex.searches()[0]!.searchParams.get('search')).toBe('fast & slow');
+    expect(app.engine.turns).toEqual([]);
+    for (let n = 0; n < 4; n++) expect((await search(app, id, 'x')).status).toBe(200);
+  });
+
+  it('explains what went wrong', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    expect((await search(app, id, ' ')).status).toBe(400);
+    expect((await search(app, id, 'x'.repeat(201))).status).toBe(400);
+    expect((await search(app, 'nobody', 'x')).status).toBe(404);
+    expect(app.openAlex.requests).toEqual([]);
+    app.openAlex.offline = true;
+    expect(await search(app, id, 'x')).toMatchObject({ status: 503, body: { error: {
+      code: 'search_unavailable', message: "Paper search isn't available right now. You can still paste an arXiv link.",
+    } } });
+    app.openAlex.offline = false;
+    app.openAlex.refillsIn = 60;
+    expect(await search(app, id, 'x')).toMatchObject({ status: 503, body: { error: {
+      code: 'search_limit', message: 'Paper search has reached its daily limit. You can still paste an arXiv link.',
+    } } });
+  });
+
+  it('stops when the form is closed', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.openAlex.hold = new Promise(() => {});
+    const closing = new AbortController();
+    const searching = fetch(`${app.server.url}/api/bots/${id}/papers/search?query=x`, { signal: closing.signal }).catch(() => 'closed');
+    await vi.waitFor(() => expect(app.openAlex.signals).toHaveLength(1));
+    closing.abort();
+    expect(await searching).toBe('closed');
+    await vi.waitFor(() => expect(app.openAlex.signals[0]!.aborted).toBe(true));
+    expect(app.logged).toEqual([]);
+  });
+});
+
+describe('paper status', () => {
+  const ID = '2405.20233';
+  const LINK = `https://arxiv.org/abs/${ID}`;
+  const add = (app: App, id: string, link = LINK) => app.call('POST', `/bots/${id}/papers`, { link });
+  const DAY = 24 * 60 * 60_000;
+  /** Moves the clock without holding up timers. */
+  const later = (ms: number) => {
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    cleanups.push(() => vi.useRealTimers());
+    vi.setSystemTime(now + ms);
+  };
+  const saved = async (app: App) => {
+    await app.server.close();
+    const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
+    const rows = db.prepare('SELECT * FROM paper_statuses').all();
+    db.close();
+    return rows;
+  };
+
+  it.each([
+    [{ pulled: true, retracted: true, notice: 'https://openalex.org/W3134090340' }, 'retracted', 'https://openalex.org/W3134090340'],
+    [{ pulled: true }, 'withdrawn', 'https://openalex.org/W4399270715'],
+    [{ pulled: true, notice: 'javascript:alert(1)' }, 'withdrawn', 'https://openalex.org/W4399270715'],
+    [{ retracted: true }, 'retraction_notice', 'https://openalex.org/W4399270715'],
+    [{}, 'none', 'https://openalex.org/W4399270715'],
+    [null, 'unknown', null],
+  ] as const)('checks an added paper: %j is %s', async (flags, notice, detailsUrl) => {
+    const app = await boot();
+    const { id } = await scout(app);
+    if (flags) app.openAlex.works.set(ID, { ...GROKFAST, ...flags });
+    await add(app, id);
+    expect((await app.messages(id)).statuses).toMatchObject([{ arxivId: ID, notice, detailsUrl }]);
+    await app.send(id, 'hi');
+    expect(app.library.papers(app.engine.turns[0]!.chatId)).toMatchObject([{ notice }]);
+    expect(app.openAlex.lookups()).toHaveLength(1);
+    expect(app.openAlex.searches()).toEqual([]);
+  });
+
+  it('tells a bot about a paper it adds, and tells open tabs', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    const events: ServerEvent[] = [];
+    await listen(app, (event) => events.push(event));
+    app.openAlex.works.set(ID, { ...GROKFAST, pulled: true, retracted: true });
+    await app.send(id, 'Find it');
+    expect(await app.library.add(app.engine.turns[0]!.chatId, ID)).toMatchObject({ notice: 'retracted' });
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'paper-status', status: expect.objectContaining({ arxivId: ID, notice: 'retracted' }) }));
+  });
+
+  it('does not wait long for a slow check, then reports it', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    const events: PaperStatus[] = [];
+    await listen(app, (event) => { if (event.type === 'paper-status') events.push(event.status); });
+    let release = () => {};
+    app.openAlex.hold = new Promise((resolve) => (release = resolve));
+    app.openAlex.works.set(ID, { ...GROKFAST, pulled: true });
+    expect((await add(app, id)).status).toBe(201);
+    expect((await app.messages(id)).statuses).toEqual([]);
+    expect(events).toEqual([]);
+    release();
+    await vi.waitFor(() => expect(events).toMatchObject([{ arxivId: ID, notice: 'withdrawn' }]));
+    expect((await app.messages(id)).statuses).toMatchObject([{ notice: 'withdrawn' }]);
+    expect(app.openAlex.lookups()).toHaveLength(1);
+  });
+
+  it('works without OpenAlex, says the status is unknown, and tries again after 10 minutes', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.openAlex.offline = true;
+    app.openAlex.works.set(ID, GROKFAST);
+    await app.send(id, `Read ${LINK}`);
+    await vi.waitFor(() => expect(app.engine.turns).toHaveLength(1));
+    expect((await app.messages(id)).statuses).toMatchObject([{ arxivId: ID, notice: 'unknown', checkedAt: 0 }]);
+    app.openAlex.offline = false;
+    await app.messages(id);
+    expect(app.openAlex.lookups()).toHaveLength(1);
+    later(11 * 60_000);
+    await vi.waitFor(async () => expect((await app.messages(id)).statuses).toMatchObject([{ notice: 'none' }]));
+    expect(app.openAlex.lookups()).toHaveLength(2);
+  });
+
+  it('checks again after a day when the chat is opened, and keeps the old status if that fails', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.openAlex.works.set(ID, GROKFAST);
+    await add(app, id);
+    later(DAY - 60_000);
+    await app.messages(id);
+    expect(app.openAlex.lookups()).toHaveLength(1);
+    app.openAlex.offline = true;
+    later(2 * 60_000);
+    await app.messages(id);
+    await vi.waitFor(() => expect(app.logged.join()).toContain('OpenAlex'));
+    expect((await app.messages(id)).statuses).toMatchObject([{ notice: 'none' }]);
+    app.openAlex.offline = false;
+    app.openAlex.works.set(ID, { ...GROKFAST, pulled: true, retracted: true });
+    later(11 * 60_000);
+    await vi.waitFor(async () => expect((await app.messages(id)).statuses).toMatchObject([{ notice: 'retracted' }]));
+    expect(app.openAlex.lookups()).toHaveLength(3);
+  });
+
+  it('checks papers from before this feature when their chat is opened, 4 at a time', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    const ids = [1, 2, 3, 4, 5, 6].map((n) => `2405.0000${n}`);
+    for (const paper of ids) {
+      app.arxiv.papers.set(paper, { version: 1, title: paper });
+      await add(app, id, `https://arxiv.org/abs/${paper}`);
+    }
+    await app.server.close();
+    const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
+    db.exec('DROP TABLE paper_statuses; PRAGMA user_version = 2');
+    db.close();
+    const again = await boot(app.dataFolder);
+    let release = () => {};
+    again.openAlex.hold = new Promise((resolve) => (release = resolve));
+    for (const paper of ids) again.openAlex.works.set(paper, { title: paper, arxiv: paper });
+    await again.messages(id);
+    await again.messages(id);
+    await vi.waitFor(() => expect(again.openAlex.lookups()).toHaveLength(4));
+    release();
+    await vi.waitFor(async () => expect((await again.messages(id)).statuses).toHaveLength(6));
+    expect(again.openAlex.lookups()).toHaveLength(6);
+  });
+
+  it('saves no status for a paper that never arrived, and removes it with the paper', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.openAlex.works.set('2405.99999', GROKFAST);
+    expect((await add(app, id, 'https://arxiv.org/abs/2405.99999')).status).toBe(404);
+    app.openAlex.works.set(ID, GROKFAST);
+    await add(app, id);
+    const other = (await app.call<Bot>('POST', '/bots', newBot)).body;
+    await add(app, other.id);
+    await app.call('DELETE', `/bots/${id}`);
+    expect((await app.messages(other.id)).statuses).toHaveLength(1);
+    await app.call('DELETE', `/bots/${other.id}`);
+    expect(await saved(app)).toEqual([]);
+  });
+
+  it('closes cleanly during a check', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.openAlex.hold = new Promise(() => {});
+    await add(app, id);
+    await app.server.close();
+    expect(app.logged).toEqual([]);
   });
 });
 

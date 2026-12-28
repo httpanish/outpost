@@ -1,7 +1,7 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { RETRY_PART, type EngineError, type Part, type PartChange } from '../shared/types.ts';
+import { RETRY_PART, type EngineError, type Paper, type Part, type PartChange } from '../shared/types.ts';
 import { engineError } from './errors.ts';
-import { PAPER_TOOLS, toolId } from './paper-tools.ts';
+import { PAPER_TOOLS, toolId, type ShownTool } from './paper-tools.ts';
 
 export type Outcome = 'complete' | 'stopped' | 'failed';
 export type EngineEvent =
@@ -11,9 +11,9 @@ export type EngineEvent =
 
 /** About 20 seconds. Left alone, Claude Code retries for three minutes. */
 const OFFLINE_ATTEMPTS = 6;
-/** What to show while each tool runs, and which of its inputs to show beside it. */
-const TOOLS = new Map<string, { label: string; detail?: string }>([
-  ['WebSearch', { label: 'Searching the web', detail: 'query' }],
+/** What to show for each tool. */
+const TOOLS = new Map<string, ShownTool>([
+  ['WebSearch', { label: 'Searching the web', detail: ({ query }) => (typeof query === 'string' ? query : undefined) }],
   ...Object.entries(PAPER_TOOLS).map(([name, shown]) => [toolId(name), shown] as const),
 ]);
 type Activity = Extract<Part, { type: 'activity' }>;
@@ -30,14 +30,15 @@ export class Translator {
   private openText = new Map<string, string[]>();
   /** Which part each SDK message produced, for when Claude Code replaces one. */
   private partsByMessage = new Map<string, string>();
-  private running = new Map<string, Activity>();
+  /** Tool calls in progress. `finished` describes one again, because its result can say more. */
+  private running = new Map<string, { part: Activity; finished: () => Activity }>();
   private newParts = 0;
   private retrying = false;
   private unreachable = false;
   private resetsAt: number | undefined;
   private failure: string | undefined;
 
-  constructor(private emit: (event: EngineEvent) => void) {}
+  constructor(private emit: (event: EngineEvent) => void, private papers: () => Paper[]) {}
 
   /** Returns true when the reply is over. */
   handle(message: SDKMessage, stopRequested: boolean): boolean {
@@ -90,7 +91,7 @@ export class Translator {
 
   end(outcome: Outcome): void {
     this.clearRetrying();
-    for (const part of this.running.values()) {
+    for (const { part } of this.running.values()) {
       this.emit({ type: 'part', part: { ...part, state: outcome === 'complete' ? 'done' : 'failed' } });
     }
     this.running.clear();
@@ -157,8 +158,8 @@ export class Translator {
     for (const block of content as { type?: string; tool_use_id?: string; is_error?: boolean }[]) {
       const activity = block.type === 'tool_result' && block.tool_use_id && this.running.get(block.tool_use_id);
       if (!activity) continue;
-      this.running.delete(activity.id);
-      this.emit({ type: 'part', part: { ...activity, state: block.is_error ? 'failed' : 'done' } });
+      this.running.delete(activity.part.id);
+      this.emit({ type: 'part', part: { ...activity.finished(), state: block.is_error ? 'failed' : 'done' } });
     }
   }
 
@@ -168,14 +169,16 @@ export class Translator {
     return id;
   }
 
-  private useTool(id: string, name: string, input: Record<string, unknown> = {}): void {
+  /** Called twice for a streamed tool call: first without its input. */
+  private useTool(id: string, name: string, input?: Record<string, unknown>): void {
     const tool = TOOLS.get(name);
     if (!tool) return;
-    const detail = tool.detail && input[tool.detail];
-    const part: Activity = {
-      id, type: 'activity', label: tool.label, state: 'running', ...(typeof detail === 'string' ? { detail } : {}),
+    const describe = (): Activity => {
+      const detail = input && tool.detail(input, this.papers());
+      return { id, type: 'activity', label: tool.label, state: 'running', ...(detail ? { detail } : {}) };
     };
-    this.running.set(id, part);
+    const part = describe();
+    this.running.set(id, { part, finished: describe });
     this.emit({ type: 'part', part });
   }
 

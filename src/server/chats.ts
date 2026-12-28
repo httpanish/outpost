@@ -1,14 +1,19 @@
-import { HISTORY_MESSAGES, LibraryProblem, PAPERS_PER_REPLY, type Engine, type Turn } from '../engine/index.ts';
+import { HISTORY_MESSAGES, LibraryProblem, PAPERS_PER_REPLY, SEARCHES_PER_REPLY, type Engine, type Turn } from '../engine/index.ts';
 import {
   applyChange, messageText, paperId,
-  type Bot, type BotFields, type Message, type MessagePage, type Paper, type Part, type PartChange, type ServerEvent,
+  type Bot, type BotFields, type ChatPage, type FoundPaper, type Message, type Paper, type PaperMatch, type PaperStatus, type Part, type PartChange, type ServerEvent,
 } from '../shared/types.ts';
 import { findLinks, findPaperNumber, PaperProblem, type Arxiv, type PaperLink } from './arxiv.ts';
 import type { Conversation, Database, StoredBot } from './db.ts';
+import { SearchProblem, type OpenAlex } from './openalex.ts';
+import { PaperStatuses } from './paper-statuses.ts';
+import { within } from './wait.ts';
 
 const SAVE_EVERY_MS = 1_000;
 const PAGE_SIZE = 50;
 const PAPERS_PER_MESSAGE = 5;
+/** How long a downloaded paper waits for its retraction status. */
+const STATUS_WAIT_MS = 2_000;
 
 export class RequestError extends Error {
   constructor(readonly status: 400 | 404 | 409 | 413 | 415 | 503, readonly code: string, message: string) {
@@ -16,7 +21,11 @@ export class RequestError extends Error {
   }
 }
 
-type PaperText = Omit<Paper, 'abstractOnly'>;
+interface Fetched {
+  paper: Omit<Paper, 'abstractOnly'>;
+  /** Null if the check failed or is still going. */
+  status: PaperStatus | null;
+}
 
 interface LiveReply {
   conversationId: string;
@@ -26,6 +35,8 @@ interface LiveReply {
   stopping: AbortController;
   /** Papers the bot has tried to add in this reply. */
   papersTried: number;
+  /** Paper searches the bot has made in this reply. */
+  searches: number;
   finished: Promise<void>;
 }
 
@@ -36,14 +47,18 @@ export class Chats {
   /** Bots being deleted or started fresh, which must not begin a reply. */
   private changing = new Set<string>();
   private shutdown = new AbortController();
+  private statuses: PaperStatuses;
 
   constructor(
     private db: Database,
     private engine: Engine,
     private arxiv: Arxiv,
+    private openAlex: OpenAlex,
     private emit: (event: ServerEvent) => void,
     private log: (message: string) => void,
-  ) {}
+  ) {
+    this.statuses = new PaperStatuses(db, openAlex, emit, log, this.shutdown.signal);
+  }
 
   listBots(): Bot[] {
     return this.db.listBots().map((bot) => this.withReplying(bot));
@@ -84,9 +99,10 @@ export class Chats {
     });
   }
 
-  messages(botId: string, before?: number): MessagePage {
+  messages(botId: string, before?: number): ChatPage {
     this.bot(botId);
-    const page = this.db.messages(this.db.activeConversation(botId).id, PAGE_SIZE, before);
+    const { id } = this.db.activeConversation(botId);
+    const page = { ...this.db.messages(id, PAGE_SIZE, before), statuses: this.statuses.inChat(id) };
     const live = this.live.get(botId)?.message;
     // The database can be up to a second behind a reply in progress.
     return live
@@ -133,16 +149,16 @@ export class Chats {
   /** Adds a paper to the chat without asking the bot anything. */
   async addPaper(botId: string, text: string): Promise<Message> {
     this.bot(botId);
-    const [link, ...others] = findLinks(text);
-    if (!link || others.length) {
+    const link = findPaperNumber(text);
+    if (!link) {
       throw new RequestError(400, 'bad_link', "That isn't an arXiv link. Use one like https://arxiv.org/abs/2405.20233.");
     }
     const conversation = this.db.activeConversation(botId);
     const alreadyAdded = () => new RequestError(409, 'already_added', 'That paper is already in this chat.');
     if (this.isAdded(conversation.id, link)) throw alreadyAdded();
-    let paper: PaperText;
+    let fetched: Fetched;
     try {
-      paper = await this.fetchPaper(link, this.shutdown.signal);
+      fetched = await this.fetchPaper(link, this.shutdown.signal);
     } catch (error) {
       if (!(error instanceof PaperProblem)) throw error;
       this.logCause(error);
@@ -152,8 +168,8 @@ export class Chats {
     if (!this.db.getBot(botId) || this.db.activeConversation(botId).id !== conversation.id || this.changing.has(botId)) {
       throw new RequestError(409, 'chat_changed', 'This chat was cleared before the paper arrived. Add it again.');
     }
-    if (this.isAdded(conversation.id, { id: paper.arxivId, version: paper.version })) throw alreadyAdded();
-    const message = this.db.addPaperMessage(conversation.id, paperPart(this.db.addPaperTo(conversation.id, paper)));
+    if (this.isAdded(conversation.id, { id: fetched.paper.arxivId, version: fetched.paper.version })) throw alreadyAdded();
+    const message = this.db.addPaperMessage(conversation.id, paperPart(this.savePaper(conversation.id, fetched)));
     this.emit({ type: 'message', botId, message });
     this.announce(botId);
     return message;
@@ -165,9 +181,7 @@ export class Chats {
     if (!link) throw new LibraryProblem(`"${text}" isn't an arXiv number. Use one like 2405.20233.`);
     const added = this.findAdded(conversationId, link);
     if (added) return added;
-    const [botId, live] = [...this.live].find(([, reply]) => reply.conversationId === conversationId) ?? [];
-    const over = () => new LibraryProblem('You are no longer replying in this chat.');
-    if (!botId || !live) throw over();
+    const [botId, live] = this.replyIn(conversationId);
     if (live.papersTried >= PAPERS_PER_REPLY) {
       throw new LibraryProblem(`You can add up to ${PAPERS_PER_REPLY} papers in a reply. Answer with what you have, or offer to continue.`);
     }
@@ -179,10 +193,45 @@ export class Chats {
         ? 'arXiv has no paper with that number or version.'
         : "Outpost can't get papers from arXiv right now. Tell the user, and answer without it.");
     });
-    if (this.live.get(botId) !== live || live.stopping.signal.aborted) throw over();
-    const paper = this.db.addPaperTo(conversationId, fetched);
+    if (this.live.get(botId) !== live || live.stopping.signal.aborted) throw notReplying();
+    const paper = this.savePaper(conversationId, fetched);
     this.change(botId, live, { type: 'part', part: paperPart(paper) });
     return paper;
+  }
+
+  /** Searches for papers the bot asked for. Nothing is added to the chat. */
+  async searchForBot(conversationId: string, query: string): Promise<PaperMatch[]> {
+    const [, live] = this.replyIn(conversationId);
+    if (live.searches >= SEARCHES_PER_REPLY) {
+      throw new LibraryProblem(`You can search for papers up to ${SEARCHES_PER_REPLY} times in a reply. Use what you found, or search the web.`);
+    }
+    live.searches++;
+    const { signal } = live.stopping;
+    return this.openAlex.search(query, signal).catch((error) => {
+      if (signal.aborted) throw notReplying();
+      if (!(error instanceof SearchProblem)) throw error;
+      this.logCause(error);
+      throw new LibraryProblem(error.reason === 'daily_limit'
+        ? 'Paper search has reached its daily limit. Search the web instead.'
+        : "Paper search isn't available right now. Search the web instead.");
+    });
+  }
+
+  /** Searches for papers without asking the bot anything. `closed` is aborted if the user stops waiting. */
+  async searchForUser(botId: string, query: string, closed: AbortSignal): Promise<FoundPaper[]> {
+    this.bot(botId);
+    const signal = AbortSignal.any([closed, this.shutdown.signal]);
+    const matches = await this.openAlex.search(query, signal).catch((error) => {
+      if (signal.aborted) throw new RequestError(503, 'closed', 'The search was cancelled.');
+      if (!(error instanceof SearchProblem)) throw error;
+      this.logCause(error);
+      throw error.reason === 'daily_limit'
+        ? new RequestError(503, 'search_limit', 'Paper search has reached its daily limit. You can still paste an arXiv link.')
+        : new RequestError(503, 'search_unavailable', "Paper search isn't available right now. You can still paste an arXiv link.");
+    });
+    this.bot(botId); // It may have been deleted during the search.
+    const conversation = this.db.activeConversation(botId);
+    return matches.map((match) => ({ ...match, added: this.isAdded(conversation.id, { id: match.arxivId, version: null }) }));
   }
 
   /** Returns at once; the reply's end arrives as an event. */
@@ -213,7 +262,7 @@ export class Chats {
   private begin(bot: StoredBot, conversation: Conversation, question: Message, reply: Message): void {
     const live: LiveReply = {
       conversationId: conversation.id, message: reply, saveTimer: undefined,
-      stopping: new AbortController(), papersTried: 0, finished: Promise.resolve(),
+      stopping: new AbortController(), papersTried: 0, searches: 0, finished: Promise.resolve(),
     };
     this.live.set(bot.id, live);
     this.emit({ type: 'message', botId: bot.id, message: reply });
@@ -286,7 +335,7 @@ export class Chats {
       const fetched = await this.fetchPaper(link, live.stopping.signal);
       if (this.live.get(botId) !== live) return;
       // Saved one by one, so trying again gets only the papers still missing.
-      const paper = this.db.addPaperTo(conversationId, fetched);
+      const paper = this.savePaper(conversationId, fetched);
       shown = { ...shown, revision: shown.revision + 1, parts: applyChange(shown.parts, { type: 'part', part: paperPart(paper) }) };
       this.db.saveMessage(shown);
       this.emit({ type: 'message', botId, message: shown });
@@ -309,7 +358,13 @@ export class Chats {
   }
 
   /** Leaves saving to the caller, because the chat may be gone by the time the paper arrives. */
-  private async fetchPaper(link: PaperLink, signal: AbortSignal): Promise<PaperText> {
+  private async fetchPaper(link: PaperLink, signal: AbortSignal): Promise<Fetched> {
+    const checking = this.statuses.check(link.id);
+    const paper = await this.fetchText(link, signal);
+    return { paper, status: await within(checking, STATUS_WAIT_MS, signal) };
+  }
+
+  private async fetchText(link: PaperLink, signal: AbortSignal): Promise<Fetched['paper']> {
     const saved = link.version === null ? null : this.db.findPaper(link.id, link.version);
     if (saved) return saved;
     const metadata = await this.arxiv.describe(link, signal);
@@ -319,8 +374,26 @@ export class Chats {
     );
   }
 
-  private logCause({ cause }: PaperProblem): void {
-    if (cause) this.log(`Could not reach arXiv: ${String(cause)}`);
+  /** Saves a paper and what is known about it, and tells open tabs its status. */
+  private savePaper(conversationId: string, { paper, status }: Fetched): Paper {
+    const { arxivId } = this.db.addPaperTo(conversationId, paper);
+    if (status) this.db.saveStatus(status);
+    else void this.statuses.check(arxivId); // In case it finished just before the paper was saved.
+    const known = this.statuses.known(arxivId);
+    if (known) this.emit({ type: 'paper-status', status: known });
+    return this.db.findPaper(arxivId, paper.version)!;
+  }
+
+  /** The reply a bot is using its tools for. */
+  private replyIn(conversationId: string): [botId: string, live: LiveReply] {
+    const found = [...this.live].find(([, live]) => live.conversationId === conversationId);
+    if (!found) throw notReplying();
+    return found;
+  }
+
+  private logCause(problem: PaperProblem | SearchProblem): void {
+    const source = problem instanceof SearchProblem ? 'OpenAlex' : 'arXiv';
+    if (problem.cause) this.log(`Could not reach ${source}: ${String(problem.cause)}`);
   }
 
   /** If the chat has moved to a new session, the old copy would otherwise never be deleted. */
@@ -376,6 +449,8 @@ export class Chats {
     return { ...bot, replying: this.live.has(bot.id) };
   }
 }
+
+const notReplying = () => new LibraryProblem('You are no longer replying in this chat.');
 
 function paperPart(paper: Paper): Part {
   const { arxivId, version, title, authors, abstractOnly } = paper;

@@ -99,15 +99,33 @@ button.round.subtle { background: #3a3a3a; color: var(--text); }
 button.round.subtle:hover:not(:disabled) { background: #484848; }
 .paper { width: min(440px, 100%); display: grid; gap: 4px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; overflow-wrap: anywhere; }
 .paper header { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
-.paper a { color: #8cc2ff; }
+.paper a, .found-paper a { color: #8cc2ff; }
+.paper header > a { flex: none; }
+.paper-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.explained { position: relative; }
+.badge { display: inline-block; padding: 1px 8px; border: 1px solid; border-radius: 20px; font-size: 12px; }
+.badge.plain { color: var(--quiet); border-color: var(--line); }
+.badge.warn { color: #ffc93c; }
+.badge.bad { color: var(--problem); }
+.tip { position: absolute; z-index: 1; top: calc(100% + 6px); left: 0; width: min(260px, 60vw); padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: #333; color: var(--text); font-size: 13px; visibility: hidden; }
+.explained:hover .tip, .explained:focus-within .tip { visibility: visible; }
 .paper h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .ending { display: grid; gap: 10px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 14px; font-size: 14px; }
 .ending.failed { border-color: #6b3a35; }
 .ending code { background: #333; border-radius: 5px; padding: 1px 5px; }
 .ending-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.add-paper { display: grid; gap: 8px; }
+.add-paper { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .add-paper-row { display: flex; gap: 8px; }
 .add-paper input { flex: 1; min-width: 0; }
+.found-papers { max-height: 38vh; overflow-y: auto; margin: 0; padding: 0 14px; list-style: none; border: 1px solid var(--line); border-radius: 14px; }
+.found-papers li { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; }
+.found-papers li + li { border-top: 1px solid var(--line); }
+.found-papers button { flex: none; }
+.found-papers button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
+.found-paper { flex: 1; min-width: 0; display: grid; gap: 4px; justify-items: start; overflow-wrap: anywhere; }
+.found-paper h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.found-paper p { margin: 0; }
+.found-abstract { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--quiet); font-size: 13px; }
 .markdown .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 .note, .thinking { color: var(--quiet); font-size: 14px; padding-left: 16px; overflow-wrap: anywhere; }
 .thinking { display: flex; align-items: center; gap: 8px; }

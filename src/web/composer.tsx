@@ -58,7 +58,7 @@ export function Composer({ bot, onSent }: { bot: Bot; onSent: () => void }) {
         </p>
       )}
       {addingPaper && (
-        <AddPaper bot={bot} onClose={closePaper} onAdded={() => { closePaper(); onSent(); }} />
+        <AddPaper key={store.feed(bot.id).resets} bot={bot} onClose={closePaper} onAdded={onSent} />
       )}
       <form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
         <button type="button" className="round subtle" aria-label="Add a paper" title="Add a paper" aria-expanded={addingPaper}

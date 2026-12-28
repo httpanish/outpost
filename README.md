@@ -13,7 +13,9 @@ npm install
 npm start
 ```
 
-Then open the address it prints. Paste an arXiv link into a chat to talk about a paper.
+Then open the address it prints. Paste an arXiv link into a chat to talk about a paper, or use **+** to search for one.
+
+Outpost gets papers from arXiv, and searches for them and checks for retractions with [OpenAlex](https://openalex.org). OpenAlex receives only search words and arXiv numbers. Without a key, it allows about 100 searches a day, shared by everyone on your network.
 
 | Command | Does |
 |---|---|

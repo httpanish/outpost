@@ -33,7 +33,47 @@ export interface Section {
 export interface Paper extends PaperCard {
   abstract: string;
   sections: Section[];
+  /** Missing until OpenAlex has been checked. */
+  notice?: Notice;
 }
+
+/**
+ * What OpenAlex has on record. `withdrawn` can also mean removed or replaced, and `retraction_notice`
+ * that a corrected version stands. It doesn't say who acted, or why.
+ */
+export type Notice = 'retracted' | 'withdrawn' | 'retraction_notice' | 'none' | 'unknown';
+
+export interface PaperStatus {
+  arxivId: string;
+  notice: Notice;
+  /** An OpenAlex page with more about the paper or its notice. */
+  detailsUrl: string | null;
+  /** UTC milliseconds. 0 if no check has worked yet. */
+  checkedAt: number;
+}
+
+/** A paper found by searching. */
+export interface PaperMatch {
+  arxivId: string;
+  title: string;
+  authors: string[];
+  year: number;
+  citations: number;
+  abstract: string | null;
+  notice: Notice;
+}
+
+/** A search result shown to the user. */
+export interface FoundPaper extends PaperMatch {
+  /** Already in the chat. */
+  added: boolean;
+}
+
+/** The number in an arXiv link, without a version. Older ones start with a subject, such as `math/0211159`. */
+export const ARXIV_NUMBER = String.raw`(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})`;
+
+export const authorList = (authors: string[]) =>
+  `${authors.slice(0, 3).join(', ')}${authors.length > 3 ? ` and ${authors.length - 3} more` : ''}`;
 
 export const paperId = ({ arxivId, version }: Pick<Paper, 'arxivId' | 'version'>) => `${arxivId}v${version}`;
 
@@ -119,7 +159,13 @@ export interface MessagePage {
   hasMore: boolean;
 }
 
+/** A page of messages, with what is known about the papers in the chat. */
+export interface ChatPage extends MessagePage {
+  statuses: PaperStatus[];
+}
+
 export type ServerEvent =
+  | { type: 'paper-status'; status: PaperStatus }
   | { type: 'bot'; bot: Bot }
   | { type: 'bot-deleted'; botId: string }
   | { type: 'chat-reset'; botId: string }

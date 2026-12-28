@@ -1,12 +1,15 @@
-import { paperId, type EngineError, type Section } from '../shared/types.ts';
+import { ARXIV_NUMBER, paperId, type EngineError, type Section } from '../shared/types.ts';
 import { readMetadata, readSections, type Metadata } from './paper-text.ts';
+import { unlessAborted, wait } from './wait.ts';
 
 export interface PaperLink {
   id: string;
   version: number | null;
 }
 
-const LINK = /(?<![\w.-])(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|html|pdf)\/((?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7}))(?:v(\d+))?(?!\d)/gi;
+const LINK = new RegExp(
+  String.raw`(?<![\w.-])(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|html|pdf)\/(${ARXIV_NUMBER})(?:v(\d+))?(?!\d)`, 'gi',
+);
 
 /** Finds arXiv links in text. Only the paper number is used, so no other address can be fetched. */
 export function findLinks(text: string): PaperLink[] {
@@ -91,31 +94,5 @@ export class Arxiv {
       if (signal.aborted) throw error;
       throw unavailable(error);
     }
-  }
-}
-
-/** Cleans up after itself, because one signal can last as long as the server. */
-async function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  let abort = () => {};
-  const aborted = new Promise<never>((_, reject) => {
-    abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort, { once: true });
-  });
-  try {
-    return await Promise.race([work, aborted]);
-  } finally {
-    signal.removeEventListener('abort', abort);
-  }
-}
-
-async function wait(ms: number, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  if (ms <= 0) return;
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    await unlessAborted(new Promise((done) => (timer = setTimeout(done, ms))), signal);
-  } finally {
-    clearTimeout(timer);
   }
 }
