@@ -1,12 +1,13 @@
-import { memo, useState } from 'react';
+import { Fragment, memo, useState } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath, { type Options as MathOptions } from 'remark-math';
-import { messageText, paperId, type Bot, type ErrorCode, type Message, type PaperCard } from '../shared/types.ts';
+import { messageText, paperId, type Bot, type ErrorCode, type Message, type PaperCard, type Part } from '../shared/types.ts';
 import { Character } from './character.tsx';
 import { Equation } from './equation.tsx';
 import { errorText } from './format.ts';
 import { navigate } from './route.ts';
+import { Spinner, Steps, type Step } from './steps.tsx';
 import { store } from './store.ts';
 
 // Single dollar signs stay as text, because they are usually prices.
@@ -65,6 +66,29 @@ function Paper({ paper }: { paper: PaperCard }) {
   );
 }
 
+type TextPart = Extract<Part, { type: 'text' }>;
+type PaperPart = Extract<Part, { type: 'paper' }>;
+type Block = TextPart | { id: string; type: 'work'; steps: Step[]; papers: PaperPart[] };
+
+/** Groups the steps between two pieces of text. Papers found on the way go below, so they don't split the group. */
+function toBlocks(parts: Part[]): Block[] {
+  const blocks: Block[] = [];
+  for (const part of parts) {
+    if (part.type === 'text') {
+      blocks.push(part);
+      continue;
+    }
+    let work = blocks.at(-1);
+    if (work?.type !== 'work') {
+      work = { id: part.id, type: 'work', steps: [], papers: [] };
+      blocks.push(work);
+    }
+    if (part.type === 'activity') work.steps.push(part);
+    else work.papers.push(part);
+  }
+  return blocks;
+}
+
 export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry }: {
   message: Message;
   botId: string;
@@ -74,21 +98,25 @@ export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry 
   const streaming = message.status === 'streaming';
   const parts = message.parts.filter((part) => part.type !== 'text' || part.text);
   const waiting = streaming && !parts.some((part) => part.type === 'text' || (part.type === 'activity' && part.state === 'running'));
+  const blocks = toBlocks(parts);
   return (
     <li className="from-bot">
       <Character shape={shape} colour={colour} size="small" />
       <div className="bot-message">
         <span className={`speaker colour-${colour}`}>{name}</span>
-        {parts.map((part) =>
-          part.type === 'text' ? (
-            <div key={part.id} className="bubble markdown"><Text text={part.text} /></div>
-          ) : part.type === 'activity' ? (
-            <p key={part.id} className={`activity ${streaming ? part.state : 'done'}`}>
-              {part.label}{part.detail && `: ${part.detail}`}{part.state === 'failed' && !streaming && ' (not finished)'}
-            </p>
-          ) : <Paper key={part.id} paper={part.paper} />,
+        {blocks.map((block, index) =>
+          block.type === 'text' ? (
+            <div key={block.id} className="bubble markdown"><Text text={block.text} /></div>
+          ) : (
+            <Fragment key={block.id}>
+              {block.steps.length > 0 && (
+                <Steps steps={block.steps} streaming={streaming} current={message.status !== 'complete' && index === blocks.length - 1} />
+              )}
+              {block.papers.map((part) => <Paper key={part.id} paper={part.paper} />)}
+            </Fragment>
+          ),
         )}
-        {waiting && <p className="activity running">Thinking</p>}
+        {waiting && <p className="thinking"><Spinner />Thinking</p>}
         <Ending message={message} botId={botId} canRetry={canRetry} />
       </div>
     </li>

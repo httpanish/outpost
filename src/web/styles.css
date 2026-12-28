@@ -109,9 +109,36 @@ button.round.subtle:hover:not(:disabled) { background: #484848; }
 .add-paper-row { display: flex; gap: 8px; }
 .add-paper input { flex: 1; min-width: 0; }
 .markdown .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
-.activity, .note { color: var(--quiet); font-size: 14px; padding-left: 16px; overflow-wrap: anywhere; }
-.activity.running::after { content: '…'; animation: pulse 1.2s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: 0.25; } }
+.note, .thinking { color: var(--quiet); font-size: 14px; padding-left: 16px; overflow-wrap: anywhere; }
+.thinking { display: flex; align-items: center; gap: 8px; }
+.spinner { flex: none; width: 14px; height: 14px; border: 2px solid #4a4a4a; border-top-color: #4a9eff; border-radius: 50%; animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+
+.steps { width: min(580px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; justify-items: start; }
+.steps-summary { max-width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 16px; border: 0; background: none; font-size: 14px; }
+.steps-summary > svg { flex: none; width: 16px; height: 16px; color: var(--quiet); transition: transform 0.15s; }
+.steps-summary[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.steps-count { flex: none; font-weight: 500; }
+.steps-progress { flex: none; display: flex; align-items: center; gap: 6px; padding: 1px 10px 1px 7px; border-radius: 20px; background: var(--raised); font-size: 13px; }
+.steps-labels { min-width: 0; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.steps-failed { flex: none; color: var(--problem); font-size: 13px; }
+.step-icons { flex: none; display: flex; }
+.step-icons > span { display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid var(--panel); border-radius: 50%; background: #333; color: #ccc; }
+.step-icons > span + span { margin-left: -7px; }
+.step-icons svg { width: 12px; height: 12px; }
+.steps-card { width: 100%; padding: 5px; border: 1px solid #2c2c2c; border-radius: 16px; background: #202020; }
+.step { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; padding: 8px 12px; border-radius: 11px; font-size: 14px; }
+.step.running { background: #2c2c2c; }
+.step-state { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; }
+.step-state svg { width: 11px; height: 11px; stroke-width: 3; }
+.step.done .step-state { color: #45d08a; box-shadow: inset 0 0 0 1.5px currentColor; }
+.step.failed .step-state { color: var(--problem); box-shadow: inset 0 0 0 1.5px currentColor; }
+.step-label { font-weight: 500; overflow-wrap: anywhere; }
+.step-note { color: var(--quiet); font-size: 13px; }
+.step.failed .step-note { color: var(--problem); }
+.step-detail { grid-column: 1 / -1; display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
+.step-detail svg { width: 14px; height: 14px; margin: 3px 1px; }
+.step.running .step-detail { color: var(--text); }
 
 .markdown > * + * { margin-top: 10px; }
 .markdown h1, .markdown h2, .markdown h3, .markdown h4 { font-size: 16px; font-weight: 600; margin-bottom: 0; }

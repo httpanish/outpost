@@ -368,7 +368,8 @@ One side panel serves both new and existing bots: name, role, shape, colour and 
 - User messages are right-aligned bubbles. Bot messages are left-aligned, with the character and name.
 - Bot text is Markdown with tables and code blocks. Raw HTML is not rendered. Remote images appear as links, so a reply cannot make the browser contact another site.
 - Links open in a new tab.
-- Activity is one quiet line, such as "Searching the web: grokking speed-up".
+- Tool calls between two pieces of text form one group. While they are the latest thing in the reply, a card lists each step with its state, label and detail, such as "Searching the web" and "grokking speed-up". Once text follows or the reply completes, the group folds into one line, such as "3 steps". Click it to open or close the card.
+- Papers found during a group appear below it.
 - `stopped`, `interrupted` and `failed` show a short line under the partial text. `failed` includes the error message.
 - Follow new text only when already at the bottom. Otherwise show a **Jump to latest** button.
 - Load older messages on scrolling up, without moving the view.

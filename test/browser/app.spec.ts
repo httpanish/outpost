@@ -230,6 +230,50 @@ test('shows a paper the bot added in its reply', async ({ page, app }) => {
   await expect(reply.getByRole('article', { name: /Grokfast/ })).toContainText('Jaerin Lee');
 });
 
+test('lists tool calls as they run, then folds them away', async ({ page, app }) => {
+  const shot = async (name: string) => { if (process.env.SHOTS) { await page.waitForTimeout(250); await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }); } };
+  await send(page, 'Find work on grokking');
+  await expect.poll(() => app.engine.turns.length).toBe(1);
+  app.engine.step('a', 'Searching the web', 'done', 'grokking speed-up');
+  app.engine.step('b', 'Getting a paper from arXiv', 'running', '2405.20233');
+  await app.library.add(app.engine.turns[0]!.chatId, '2405.20233');
+  app.engine.step('b', 'Getting a paper from arXiv', 'done', '2405.20233');
+  app.engine.step('c', 'Reading the paper', 'failed', '9.9');
+  app.engine.step('d', 'Searching the paper', 'running', 'low-pass filter');
+  const steps = chat(page).locator('.step');
+  await expect(steps).toHaveCount(4);
+  await expect(steps.nth(2)).toContainText('Not finished');
+  await expect(steps.nth(3)).toContainText('low-pass filter');
+  const summary = chat(page).getByRole('button', { name: /4 steps/ });
+  await expect(summary).toContainText('3 of 4');
+  await shot('steps-running');
+  app.engine.step('d', 'Searching the paper', 'done', 'low-pass filter');
+  app.engine.sayNext('t', 'Grokfast filters the gradients.');
+  await expect(steps).toHaveCount(0);
+  await expect(summary).toHaveAttribute('aria-expanded', 'false');
+  await expect(summary).toContainText('1 not finished');
+  app.engine.finish();
+  await shot('steps-folded');
+  await summary.click();
+  await expect(steps).toHaveCount(4);
+  await shot('steps-opened');
+  await page.setViewportSize({ width: 400, height: 720 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+  await summary.click();
+  // The chat clips what overflows, so the page width alone would not show it.
+  await expect(summary.locator('> svg')).toBeInViewport({ ratio: 1 });
+  await shot('steps-narrow');
+});
+
+test('keeps the steps of a stopped reply open', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.step('a', 'Searching the web', 'running', 'grokking');
+  await expect(chat(page).locator('.step.running')).toBeVisible();
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await expect(chat(page).getByText('Stopped.')).toBeVisible();
+  await expect(chat(page).locator('.step.failed')).toContainText('Not finished');
+});
+
 test('reports a paper that fails after its form is hidden', async ({ page, app }) => {
   let release = () => {};
   app.arxiv.hold = new Promise((resolve) => (release = resolve));
