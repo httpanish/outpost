@@ -86,7 +86,7 @@ export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry 
             <p key={part.id} className={`activity ${streaming ? part.state : 'done'}`}>
               {part.label}{part.detail && `: ${part.detail}`}{part.state === 'failed' && !streaming && ' (not finished)'}
             </p>
-          ) : null,
+          ) : <Paper key={part.id} paper={part.paper} />,
         )}
         {waiting && <p className="activity running">Thinking</p>}
         <Ending message={message} botId={botId} canRetry={canRetry} />

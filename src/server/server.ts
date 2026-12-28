@@ -53,7 +53,10 @@ export async function startServer({ port, dataFolder, createEngine, arxiv = new 
     const db = new Database(file);
     if (db.isNew) db.createBot(SCOUT);
     db.markInterrupted();
-    const engine = createEngine({ papers: (chatId) => db.papersIn(chatId) });
+    const engine = createEngine({
+      papers: (chatId) => db.papersIn(chatId),
+      add: (chatId, paper) => chats.addFoundPaper(chatId, paper),
+    });
     const events = new EventHub();
     const chats = new Chats(db, engine, arxiv, (event) => events.send(event), log);
     const files = new StaticFiles(join(PROJECT, 'dist'), join(PROJECT, 'assets/placeholder'));

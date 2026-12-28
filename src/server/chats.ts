@@ -1,9 +1,9 @@
-import { HISTORY_MESSAGES, type Engine, type Turn } from '../engine/index.ts';
+import { HISTORY_MESSAGES, LibraryProblem, PAPERS_PER_REPLY, type Engine, type Turn } from '../engine/index.ts';
 import {
   applyChange, messageText, paperId,
   type Bot, type BotFields, type Message, type MessagePage, type Paper, type Part, type PartChange, type ServerEvent,
 } from '../shared/types.ts';
-import { findLinks, PaperProblem, type Arxiv, type PaperLink } from './arxiv.ts';
+import { findLinks, findPaperNumber, PaperProblem, type Arxiv, type PaperLink } from './arxiv.ts';
 import type { Conversation, Database, StoredBot } from './db.ts';
 
 const SAVE_EVERY_MS = 1_000;
@@ -19,10 +19,13 @@ export class RequestError extends Error {
 type PaperText = Omit<Paper, 'abstractOnly'>;
 
 interface LiveReply {
+  conversationId: string;
   message: Message;
   saveTimer: NodeJS.Timeout | undefined;
   /** Aborted by Stop, for work that happens before the engine takes over. */
   stopping: AbortController;
+  /** Papers the bot has tried to add in this reply. */
+  papersTried: number;
   finished: Promise<void>;
 }
 
@@ -119,7 +122,9 @@ export class Chats {
     if (last?.id !== replyId || (last.status !== 'failed' && last.status !== 'interrupted')) {
       throw new RequestError(409, 'cannot_retry', "That reply can't be tried again.");
     }
-    const reply: Message = { ...last, parts: [], status: 'streaming', error: null, revision: last.revision + 1 };
+    // Papers the bot added are still in the chat, so their cards stay.
+    const parts = last.parts.filter((part) => part.type === 'paper');
+    const reply: Message = { ...last, parts, status: 'streaming', error: null, revision: last.revision + 1 };
     this.db.saveMessage(reply);
     this.begin(bot, conversation, this.db.questionFor(conversation.id, reply), reply);
     return reply;
@@ -154,6 +159,32 @@ export class Chats {
     return message;
   }
 
+  /** Adds a paper the bot asked for, and shows it in the reply in progress. */
+  async addFoundPaper(conversationId: string, text: string): Promise<Paper> {
+    const link = findPaperNumber(text);
+    if (!link) throw new LibraryProblem(`"${text}" isn't an arXiv number. Use one like 2405.20233.`);
+    const added = this.findAdded(conversationId, link);
+    if (added) return added;
+    const [botId, live] = [...this.live].find(([, reply]) => reply.conversationId === conversationId) ?? [];
+    const over = () => new LibraryProblem('You are no longer replying in this chat.');
+    if (!botId || !live) throw over();
+    if (live.papersTried >= PAPERS_PER_REPLY) {
+      throw new LibraryProblem(`You can add up to ${PAPERS_PER_REPLY} papers in a reply. Answer with what you have, or offer to continue.`);
+    }
+    live.papersTried++;
+    const fetched = await this.fetchPaper(link, live.stopping.signal).catch((error) => {
+      if (!(error instanceof PaperProblem)) throw error;
+      this.logCause(error);
+      throw new LibraryProblem(error.error.code === 'paper_not_found'
+        ? 'arXiv has no paper with that number or version.'
+        : "Outpost can't get papers from arXiv right now. Tell the user, and answer without it.");
+    });
+    if (this.live.get(botId) !== live || live.stopping.signal.aborted) throw over();
+    const paper = this.db.addPaperTo(conversationId, fetched);
+    this.change(botId, live, { type: 'part', part: paperPart(paper) });
+    return paper;
+  }
+
   /** Returns at once; the reply's end arrives as an event. */
   stop(botId: string): void {
     this.bot(botId);
@@ -181,7 +212,8 @@ export class Chats {
 
   private begin(bot: StoredBot, conversation: Conversation, question: Message, reply: Message): void {
     const live: LiveReply = {
-      message: reply, saveTimer: undefined, stopping: new AbortController(), finished: Promise.resolve(),
+      conversationId: conversation.id, message: reply, saveTimer: undefined,
+      stopping: new AbortController(), papersTried: 0, finished: Promise.resolve(),
     };
     this.live.set(bot.id, live);
     this.emit({ type: 'message', botId: bot.id, message: reply });
@@ -267,9 +299,13 @@ export class Chats {
   }
 
   /** A link without a version matches any version already in the chat. */
-  private isAdded(conversationId: string, link: PaperLink): boolean {
-    return this.db.papersIn(conversationId).some((paper) =>
+  private findAdded(conversationId: string, link: PaperLink): Paper | undefined {
+    return this.db.papersIn(conversationId).find((paper) =>
       paper.arxivId === link.id && (link.version === null || link.version === paper.version));
+  }
+
+  private isAdded(conversationId: string, link: PaperLink): boolean {
+    return this.findAdded(conversationId, link) !== undefined;
   }
 
   /** Leaves saving to the caller, because the chat may be gone by the time the paper arrives. */

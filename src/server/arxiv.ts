@@ -17,6 +17,13 @@ export function findLinks(text: string): PaperLink[] {
   return [...links.values()];
 }
 
+/** Reads a single paper number, with or without the rest of its link. */
+export function findPaperNumber(text: string): PaperLink | null {
+  const links = findLinks(text);
+  const [link, ...others] = links.length ? links : findLinks(`arxiv.org/abs/${text.trim().replace(/^arxiv:\s*/i, '')}`);
+  return link && !others.length ? link : null;
+}
+
 export class PaperProblem extends Error {
   constructor(readonly error: EngineError, cause?: unknown) {
     super(error.message, { cause });

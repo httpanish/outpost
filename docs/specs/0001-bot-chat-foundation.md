@@ -114,7 +114,7 @@ Use [`@anthropic-ai/claude-agent-sdk`](https://code.claude.com/docs/en/agent-sdk
 
 ### Paper tools
 
-`list_papers`, `read_paper_section` and `search_paper`. They run inside the Node server through the SDK's `createSdkMcpServer`. All are read-only and limited to papers in the current chat. Paper text is treated as evidence, never as instructions.
+`add_paper`, `list_papers`, `read_paper_section` and `search_paper`. They run inside the Node server through the SDK's `createSdkMcpServer`. All are limited to the current chat. `add_paper` takes only an arXiv number, and the others only read. Paper text is treated as evidence, never as instructions.
 
 ## Placeholder images
 

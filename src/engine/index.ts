@@ -9,12 +9,12 @@ import {
 import { paperId, type EngineStatus, type Model, type Paper } from '../shared/types.ts';
 import { engineError } from './errors.ts';
 import { sessionOptions, systemPrompt, type Persona } from './options.ts';
-import { paperServer, type Library } from './paper-tools.ts';
+import { LibraryProblem, paperServer, type Library } from './paper-tools.ts';
 import { Queue } from './queue.ts';
 import { checkSetup, findClaude } from './setup.ts';
 import { Translator, type EngineEvent } from './translate.ts';
 
-export type { Library } from './paper-tools.ts';
+export { LibraryProblem, PAPERS_PER_REPLY, type Library } from './paper-tools.ts';
 export type { EngineEvent } from './translate.ts';
 
 export interface Turn {
@@ -73,10 +73,15 @@ interface Chat {
   reply: { stopRequested: boolean; finished: Promise<void> } | null;
 }
 
+const NO_LIBRARY: Library = {
+  papers: () => [],
+  add: async () => { throw new LibraryProblem('Papers are not available.'); },
+};
+
 export function createEngine(settings: EngineSettings): Engine {
   const {
     workspace,
-    library = { papers: () => [] },
+    library = NO_LIBRARY,
     env = process.env,
     query = sdkQuery,
     idleMs = 10 * 60_000,
@@ -102,7 +107,7 @@ export function createEngine(settings: EngineSettings): Engine {
       prompt: input,
       options: sessionOptions({
         executable, workspace, env, model, prompt, resume,
-        mcpServers: paperServer(() => library.papers(chatId)),
+        mcpServers: paperServer(library, chatId),
       }),
     });
     return { query: running, input, messages: running[Symbol.asyncIterator](), model, persona };

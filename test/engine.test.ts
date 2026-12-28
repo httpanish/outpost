@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createEngine, type EngineEvent, type Turn } from '../src/engine/index.ts';
+import { createEngine, LibraryProblem, type EngineEvent, type Turn } from '../src/engine/index.ts';
 import { applyChange, messageText, type Paper, type Part } from '../src/shared/types.ts';
 import {
   aborted, assistant, block, delta, fakeClaude, init, ok, reply, start, type Script,
@@ -151,7 +151,7 @@ describe('sessions', () => {
       settingSources: [], strictMcpConfig: true, extraArgs: { restricted: null },
     });
     expect(sessions[0]!.options.allowedTools!.toSorted()).toEqual([
-      'WebSearch', 'mcp__outpost__list_papers', 'mcp__outpost__read_paper_section', 'mcp__outpost__search_paper',
+      'WebSearch', 'mcp__outpost__add_paper', 'mcp__outpost__list_papers', 'mcp__outpost__read_paper_section', 'mcp__outpost__search_paper',
     ]);
     expect(Object.keys(sessions[0]!.options.mcpServers!)).toEqual(['outpost']);
     expect(sessions[0]!.options.env).not.toHaveProperty('ANTHROPIC_API_KEY');
@@ -263,7 +263,15 @@ describe('papers', () => {
     const { engine, sessions } = setup(async function* ({ session }) {
       server = (session.options.mcpServers!.outpost as unknown as { instance: typeof server }).instance;
       yield init(); yield ok;
-    }, { library: { papers: (chatId) => (chatId === 'chat' ? papers : []) } });
+    }, { library: {
+      papers: (chatId) => (chatId === 'chat' ? papers : []),
+      add: async (chatId, paper) => {
+        if (paper !== '2405.20233') throw new LibraryProblem('arXiv has no such paper.');
+        expect(chatId).toBe('chat');
+        papers.push(grokfast);
+        return grokfast;
+      },
+    } });
     await collect(engine.send(turn()));
     const [near, far] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'test', version: '1' });
@@ -324,6 +332,14 @@ describe('papers', () => {
     expect((await call('read_paper_section', { section: '1' })).failed).toBe(true);
     expect((await call('read_paper_section', { paper: '2405.20233', section: '1' })).text).toContain('Grokking is slow.');
     expect((await call('read_paper_section', { paper: '9999.99999', section: '1' })).failed).toBe(true);
+  });
+
+  it('adds a paper the bot found, then lets it read the paper', async () => {
+    const { call } = await tools([]);
+    const added = await call('add_paper', { paper: '2405.20233' });
+    expect(added.text).toContain('2.1 Filter Design');
+    expect((await call('read_paper_section', { section: '2.1' })).text).toContain('A window of 100 steps.');
+    expect(await call('add_paper', { paper: '9999.99999' })).toEqual({ text: 'arXiv has no such paper.', failed: true });
   });
 
   it('shows reading as activity', async () => {

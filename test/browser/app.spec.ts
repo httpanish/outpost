@@ -4,23 +4,25 @@ import { join } from 'node:path';
 import { expect, test as base, type Page } from '@playwright/test';
 import { startServer, type RunningServer } from '../../src/server/server.ts';
 import { Arxiv } from '../../src/server/arxiv.ts';
+import type { Library } from '../../src/engine/index.ts';
 import { FakeArxiv } from '../fake-arxiv.ts';
 import { FakeEngine } from '../fake-engine.ts';
 
-interface App { engine: FakeEngine; arxiv: FakeArxiv; server: RunningServer; dataFolder: string }
+interface App { engine: FakeEngine; library: Library; arxiv: FakeArxiv; server: RunningServer; dataFolder: string }
 const test = base.extend<{ app: App }>({
   app: async ({ page }, use) => {
     const dataFolder = join(mkdtempSync(join(tmpdir(), 'outpost-browser-')), 'data');
     const engine = new FakeEngine();
     const arxiv = new FakeArxiv();
+    let library!: Library;
     const server = await startServer({
-      port: 0, dataFolder, createEngine: () => engine, arxiv: new Arxiv({ fetch: arxiv.fetch, gapMs: 0 }),
+      port: 0, dataFolder, createEngine: (given) => { library = given; return engine; }, arxiv: new Arxiv({ fetch: arxiv.fetch, gapMs: 0 }),
     });
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error' && !/Failed to load resource|ERR_/.test(message.text())) problems.push(message.text()); });
     await page.goto(server.url);
-    await use({ engine, arxiv, server, dataFolder });
+    await use({ engine, library, arxiv, server, dataFolder });
     await server.close();
     expect(problems).toEqual([]);
   },
@@ -216,6 +218,16 @@ test('adds papers from + and from a message', async ({ page, app }) => {
   await expect(chat(page).getByRole('article', { name: /Grokfast/ })).toContainText('Jaerin Lee');
   await expect.poll(() => app.engine.turns.length).toBe(1);
   if (process.env.SHOTS) { app.engine.say('Section **2.1 Filter Design** says:\n\n$$\nh_t = \\frac{1}{w}\\sum_{i=0}^{w} g_{t-i}\n$$\n\nIt costs $5.'); app.engine.finish(); await page.waitForTimeout(300); await page.screenshot({ path: `${process.env.SHOTS}/papers.png` }); }
+});
+
+test('shows a paper the bot added in its reply', async ({ page, app }) => {
+  await send(page, 'Find the Grokfast paper');
+  await expect.poll(() => app.engine.turns.length).toBe(1);
+  await app.library.add(app.engine.turns[0]!.chatId, '2405.20233');
+  app.engine.say('Found it.');
+  app.engine.finish();
+  const reply = chat(page).getByRole('listitem').filter({ hasText: 'Found it.' });
+  await expect(reply.getByRole('article', { name: /Grokfast/ })).toContainText('Jaerin Lee');
 });
 
 test('reports a paper that fails after its form is hidden', async ({ page, app }) => {
