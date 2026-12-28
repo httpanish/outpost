@@ -6,13 +6,15 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { EngineStatus, Model } from '../shared/types.ts';
+import { paperId, type EngineStatus, type Model, type Paper } from '../shared/types.ts';
 import { engineError } from './errors.ts';
 import { sessionOptions, systemPrompt, type Persona } from './options.ts';
+import { paperServer, type Library } from './paper-tools.ts';
 import { Queue } from './queue.ts';
 import { checkSetup, findClaude } from './setup.ts';
 import { Translator, type EngineEvent } from './translate.ts';
 
+export type { Library } from './paper-tools.ts';
 export type { EngineEvent } from './translate.ts';
 
 export interface Turn {
@@ -43,6 +45,7 @@ export interface Engine {
 export interface EngineSettings {
   /** An empty folder for Claude Code to run in. */
   workspace: string;
+  library?: Library;
   env?: NodeJS.ProcessEnv;
   query?: typeof sdkQuery;
   idleMs?: number;
@@ -73,6 +76,7 @@ interface Chat {
 export function createEngine(settings: EngineSettings): Engine {
   const {
     workspace,
+    library = { papers: () => [] },
     env = process.env,
     query = sdkQuery,
     idleMs = 10 * 60_000,
@@ -83,7 +87,8 @@ export function createEngine(settings: EngineSettings): Engine {
   let cachedStatus: Promise<EngineStatus> | null = null;
   let cachedModels: Promise<Model[]> | null = null;
 
-  async function open({ model, prompt, persona, resume }: {
+  async function open({ chatId, model, prompt, persona, resume }: {
+    chatId: string;
     model: string;
     prompt: string;
     persona: string;
@@ -95,7 +100,10 @@ export function createEngine(settings: EngineSettings): Engine {
     const input = new Queue<SDKUserMessage>();
     const running = query({
       prompt: input,
-      options: sessionOptions({ executable, workspace, env, model, prompt, resume }),
+      options: sessionOptions({
+        executable, workspace, env, model, prompt, resume,
+        mcpServers: paperServer(() => library.papers(chatId)),
+      }),
     });
     return { query: running, input, messages: running[Symbol.asyncIterator](), model, persona };
   }
@@ -109,14 +117,15 @@ export function createEngine(settings: EngineSettings): Engine {
 
   /** Ways to continue a chat, best first. */
   function* attempts(chat: Chat, turn: Turn, persona: string) {
-    const session = { model: turn.model, prompt: systemPrompt(turn.bot), persona };
+    const session = { chatId: turn.chatId, model: turn.model, prompt: systemPrompt(turn.bot), persona };
     const reusable = chat.process?.persona === persona;
     if (!reusable) closeProcess(chat);
-    if (reusable) yield { open: null, text: turn.text };
+    const text = turn.text + papersNote(library.papers(turn.chatId));
+    if (reusable) yield { open: null, text };
     if (turn.sessionId) {
-      yield { open: () => open({ ...session, resume: turn.sessionId }), text: turn.text };
+      yield { open: () => open({ ...session, resume: turn.sessionId }), text };
     }
-    yield { open: () => open({ ...session, resume: null }), text: withHistory(turn) };
+    yield { open: () => open({ ...session, resume: null }), text: withHistory({ ...turn, text }) };
   }
 
   async function reply(chat: Chat, turn: Turn, state: { stopRequested: boolean }, emit: (event: EngineEvent) => void) {
@@ -229,7 +238,7 @@ export function createEngine(settings: EngineSettings): Engine {
   }
 
   async function loadModels(): Promise<Model[]> {
-    const probe = await open({ model: 'sonnet', prompt: 'Unused.', persona: '', resume: null });
+    const probe = await open({ chatId: '', model: 'sonnet', prompt: 'Unused.', persona: '', resume: null });
     try {
       const models = await withTimeout(probe.query.supportedModels(), 20_000);
       // Exact versions are listed too, such as `claude-opus-5`. The short names follow the latest.
@@ -274,6 +283,12 @@ function end(running: Process): void {
 }
 
 class NotInstalled extends Error {}
+
+/** Papers can be added at any time, so each message says which ones the bot can read. */
+function papersNote(papers: Paper[]): string {
+  if (!papers.length) return '';
+  return `\n\n[Added by Outpost. Papers in this chat: ${papers.map((paper) => `${paperId(paper)} "${paper.title}"`).join('; ')}]`;
+}
 
 function withHistory(turn: Turn): string {
   const lines: string[] = [];

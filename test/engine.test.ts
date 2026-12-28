@@ -2,8 +2,10 @@ import { mkdtempSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createEngine, type EngineEvent, type Turn } from '../src/engine/index.ts';
-import { applyChange, messageText, type Part } from '../src/shared/types.ts';
+import { applyChange, messageText, type Paper, type Part } from '../src/shared/types.ts';
 import {
   aborted, assistant, block, delta, fakeClaude, init, ok, reply, start, type Script,
 } from './fake-claude.ts';
@@ -145,9 +147,13 @@ describe('sessions', () => {
     const { engine, sessions } = setup(echo);
     await collect(engine.send(turn()));
     expect(sessions[0]!.options).toMatchObject({
-      tools: ['WebSearch'], allowedTools: ['WebSearch'], permissionMode: 'dontAsk',
+      tools: ['WebSearch'], permissionMode: 'dontAsk',
       settingSources: [], strictMcpConfig: true, extraArgs: { restricted: null },
     });
+    expect(sessions[0]!.options.allowedTools!.toSorted()).toEqual([
+      'WebSearch', 'mcp__outpost__list_papers', 'mcp__outpost__read_paper_section', 'mcp__outpost__search_paper',
+    ]);
+    expect(Object.keys(sessions[0]!.options.mcpServers!)).toEqual(['outpost']);
     expect(sessions[0]!.options.env).not.toHaveProperty('ANTHROPIC_API_KEY');
   });
 
@@ -235,6 +241,99 @@ describe('failures', () => {
     const result = await collect(engine.send(turn()));
     expect(result.all).toContainEqual({ type: 'part', part: expect.objectContaining({ label: 'Connection problem, retrying' }) });
     expect(result.parts).toMatchObject([{ type: 'text', text: 'Back' }]);
+  });
+});
+
+describe('papers', () => {
+  const long = Array.from({ length: 900 }, (_, i) => `Long paragraph number ${i} about training.`).join('\n\n');
+  const grokfast: Paper = {
+    arxivId: '2405.20233', version: 2, title: 'Grokfast', authors: ['Jaerin Lee'], abstractOnly: false, abstract: 'We speed up grokking.',
+    sections: [
+      { title: '1 Introduction', depth: 1, text: 'Grokking is slow.' },
+      { title: '2 Method', depth: 1, text: '' },
+      { title: '2.1 Filter Design', depth: 2, text: 'A window of 100 steps.\n\nSlow gradients are amplified.' },
+      { title: '10 Appendix', depth: 1, text: long },
+      { title: 'Appendix A Task Details', depth: 1, text: 'Tasks are listed here.' },
+    ],
+  };
+  const adam: Paper = { arxivId: '1412.6980', version: 9, title: 'Adam', authors: [], abstractOnly: true, abstract: 'An optimiser.', sections: [] };
+
+  async function tools(papers: Paper[]) {
+    let server: { connect(transport: unknown): Promise<void> } | undefined;
+    const { engine, sessions } = setup(async function* ({ session }) {
+      server = (session.options.mcpServers!.outpost as unknown as { instance: typeof server }).instance;
+      yield init(); yield ok;
+    }, { library: { papers: (chatId) => (chatId === 'chat' ? papers : []) } });
+    await collect(engine.send(turn()));
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '1' });
+    await Promise.all([server!.connect(near), client.connect(far)]);
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      return { text: (result.content as { text: string }[])[0]!.text, failed: result.isError === true };
+    };
+    return { call, prompt: sessions[0]!.prompts[0]! };
+  }
+
+  it('tells the bot which papers are in the chat', async () => {
+    expect((await tools([grokfast])).prompt).toMatch(/^hello\n\n.*2405\.20233v2.*Grokfast/s);
+    expect((await tools([])).prompt).toBe('hello');
+  });
+
+  it('lists papers with their sections, and says when only the abstract is known', async () => {
+    const { text } = await (await tools([grokfast, adam])).call('list_papers');
+    expect(text).toContain('2.1 Filter Design');
+    expect(text).toMatch(/Adam[\s\S]*Only the abstract/);
+  });
+
+  it('reads sections by number or title, with their subsections', async () => {
+    const { call } = await tools([grokfast]);
+    for (const section of ['2.1', 'filter design', '2.1 Filter Design', '2']) {
+      expect((await call('read_paper_section', { section })).text).toContain('A window of 100 steps.');
+    }
+    for (const section of ['A', 'Appendix A', 'task details']) {
+      expect((await call('read_paper_section', { section })).text).toContain('Tasks are listed here.');
+    }
+    expect((await call('read_paper_section', { section: '1' })).text).toContain('Grokking is slow.');
+    expect((await call('read_paper_section', { section: '1' })).text).not.toContain('Long paragraph');
+    expect((await call('read_paper_section', { section: 'abstract' })).text).toContain('We speed up grokking.');
+    const missing = await call('read_paper_section', { section: '7' });
+    expect(missing.failed).toBe(true);
+    expect(missing.text).toContain('1 Introduction');
+  });
+
+  it('splits long sections into parts without losing text', async () => {
+    const { call } = await tools([grokfast]);
+    const first = (await call('read_paper_section', { section: '10' })).text;
+    expect(first).toContain('part 1 of 2');
+    const second = (await call('read_paper_section', { section: '10', part: 2 })).text;
+    for (let i = 0; i < 900; i++) expect((first + second).includes(`number ${i} about`)).toBe(true);
+    expect((await call('read_paper_section', { section: '10', part: 3 })).failed).toBe(true);
+  });
+
+  it('searches, naming the section', async () => {
+    const { call } = await tools([grokfast, adam]);
+    const { text } = await call('search_paper', { query: 'Window steps' });
+    expect(text).toMatch(/Grokfast.*2\.1 Filter Design[\s\S]*A window of 100 steps\./);
+    expect((await call('search_paper', { query: 'optimiser' })).text).toContain('Abstract');
+    expect((await call('search_paper', { query: 'zebra' })).text).toContain('Nothing');
+  });
+
+  it('asks which paper when there are several, and refuses others', async () => {
+    const { call } = await tools([grokfast, adam]);
+    expect((await call('read_paper_section', { section: '1' })).failed).toBe(true);
+    expect((await call('read_paper_section', { paper: '2405.20233', section: '1' })).text).toContain('Grokking is slow.');
+    expect((await call('read_paper_section', { paper: '9999.99999', section: '1' })).failed).toBe(true);
+  });
+
+  it('shows reading as activity', async () => {
+    const { engine } = setup(async function* () {
+      yield init();
+      yield assistant('m1', [{ type: 'tool_use', id: 't1', name: 'mcp__outpost__read_paper_section', input: { section: '2.1 Filter Design' } }]);
+      yield { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: '' }] } };
+      yield ok;
+    });
+    expect((await collect(engine.send(turn()))).parts).toMatchObject([{ label: 'Reading the paper', detail: '2.1 Filter Design', state: 'done' }]);
   });
 });
 
