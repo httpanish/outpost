@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { getEventListeners } from 'node:events';
 import { chmodSync, cpSync, mkdtempSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startServer, type RunningServer } from '../src/server/server.ts';
 import { messageText, type Bot, type Message, type MessagePage, type ServerEvent } from '../src/shared/types.ts';
+import { Arxiv } from '../src/server/arxiv.ts';
 import { ChatFeed } from '../src/web/chat-feed.ts';
+import { FakeArxiv } from './fake-arxiv.ts';
 import { FakeEngine } from './fake-engine.ts';
 
 const cleanups: (() => unknown)[] = [];
@@ -243,6 +246,24 @@ describe('chats', () => {
     const older = await app.messages(id, `?before=${newest.messages[0]!.seq}`);
     expect([older.messages.length, older.hasMore]).toEqual([10, false]);
     expect(messageText(older.messages[0]!.parts)).toBe('n0');
+  });
+});
+
+describe('papers', () => {
+  it('leaves nothing attached to a long-lived signal after a download', async () => {
+    const { signal } = new AbortController();
+    const arxiv = new Arxiv({ gapMs: 1, fetch: new FakeArxiv().fetch });
+    for (let n = 0; n < 3; n++) await arxiv.describe({ id: '2405.20233', version: null }, signal);
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+  });
+
+  it('spaces out requests to arXiv', async () => {
+    const times: number[] = [];
+    const fake = new FakeArxiv();
+    const arxiv = new Arxiv({ gapMs: 40, fetch: (url, options) => { times.push(Date.now()); return fake.fetch(url, options); } });
+    const signal = new AbortController().signal;
+    await Promise.all(['2405.20233', '1412.6980'].map((id) => arxiv.describe({ id, version: null }, signal)));
+    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(38);
   });
 });
 

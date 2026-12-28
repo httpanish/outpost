@@ -1,6 +1,8 @@
 import type { EngineError, ErrorCode } from '../shared/types.ts';
 
-const MESSAGES: Record<ErrorCode, string> = {
+type EngineCode = Exclude<ErrorCode, 'paper_not_found' | 'arxiv_unavailable'>;
+
+const MESSAGES: Record<EngineCode, string> = {
   not_installed: "Claude Code isn't installed. Install it, then check again in Settings.",
   signed_out: 'Claude Code is signed out. Run `claude auth login` in a terminal, then try again.',
   plan_limit: "You've reached your Claude plan limit.",
@@ -10,6 +12,6 @@ const MESSAGES: Record<ErrorCode, string> = {
 };
 
 /** The screen adds the reset time, so it appears in the reader's own time zone. */
-export function engineError(code: ErrorCode, resetsAt?: number): EngineError {
+export function engineError(code: EngineCode, resetsAt?: number): EngineError {
   return { code, message: MESSAGES[code], ...(resetsAt === undefined ? {} : { resetsAt }) };
 }

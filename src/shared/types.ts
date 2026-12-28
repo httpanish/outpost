@@ -10,12 +10,37 @@ export type Part =
       state: 'running' | 'done' | 'failed';
     };
 
+export interface PaperCard {
+  arxivId: string;
+  version: number;
+  title: string;
+  authors: string[];
+  /** arXiv has no readable web version, so the bot can read only the abstract. */
+  abstractOnly: boolean;
+}
+
+export interface Section {
+  title: string;
+  /** 1 for a section, 2 for a subsection, and so on. */
+  depth: number;
+  text: string;
+}
+
+export interface Paper extends PaperCard {
+  abstract: string;
+  sections: Section[];
+}
+
+export const paperId = ({ arxivId, version }: Pick<Paper, 'arxivId' | 'version'>) => `${arxivId}v${version}`;
+
 export type ErrorCode =
   | 'not_installed'
   | 'signed_out'
   | 'plan_limit'
   | 'offline'
   | 'model_unavailable'
+  | 'paper_not_found'
+  | 'arxiv_unavailable'
   | 'unknown';
 
 export interface EngineError {
