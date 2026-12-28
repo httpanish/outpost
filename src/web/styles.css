@@ -108,6 +108,7 @@ button.round.subtle:hover:not(:disabled) { background: #484848; }
 .add-paper { display: grid; gap: 8px; }
 .add-paper-row { display: flex; gap: 8px; }
 .add-paper input { flex: 1; min-width: 0; }
+.markdown .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 .activity, .note { color: var(--quiet); font-size: 14px; padding-left: 16px; overflow-wrap: anywhere; }
 .activity.running::after { content: '…'; animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.25; } }
