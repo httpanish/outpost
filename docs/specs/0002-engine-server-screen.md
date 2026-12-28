@@ -370,6 +370,8 @@ One side panel serves both new and existing bots: name, role, shape, colour and 
 - Links open in a new tab.
 - Tool calls between two pieces of text form one group. While they are the latest thing in the reply, a card lists each step with its state, label and detail, such as "Searching the web" and "grokking speed-up". Once text follows or the reply completes, the group folds into one line, such as "3 steps". Click it to open or close the card.
 - Papers found during a group appear below it.
+- Show "Thinking" while a reply is running with no tool call in progress and no text after the last group.
+- "Connection problem, retrying" is its own line at the end of the reply, not a step.
 - `stopped`, `interrupted` and `failed` show a short line under the partial text. `failed` includes the error message.
 - Follow new text only when already at the bottom. Otherwise show a **Jump to latest** button.
 - Load older messages on scrolling up, without moving the view.

@@ -115,12 +115,12 @@ button.round.subtle:hover:not(:disabled) { background: #484848; }
 @keyframes spin { to { transform: rotate(1turn); } }
 
 .steps { width: min(580px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; justify-items: start; }
-.steps-summary { max-width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 16px; border: 0; background: none; font-size: 14px; }
+.steps-summary { max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 10px 5px 16px; border: 0; background: none; font-size: 14px; }
 .steps-summary > svg { flex: none; width: 16px; height: 16px; color: var(--quiet); transition: transform 0.15s; }
 .steps-summary[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .steps-count { flex: none; font-weight: 500; }
 .steps-progress { flex: none; display: flex; align-items: center; gap: 6px; padding: 1px 10px 1px 7px; border-radius: 20px; background: var(--raised); font-size: 13px; }
-.steps-labels { min-width: 0; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.steps-labels { flex: 1 1 0; min-width: 0; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .steps-failed { flex: none; color: var(--problem); font-size: 13px; }
 .step-icons { flex: none; display: flex; }
 .step-icons > span { display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid var(--panel); border-radius: 50%; background: #333; color: #ccc; }
@@ -205,6 +205,7 @@ legend { padding: 0 0 6px; }
   .model-menu { flex-direction: column; align-items: flex-end; gap: 2px; }
   .model-menu .hint { font-size: 11px; }
   .messages { padding: 16px 12px; }
+  .step-icons { display: none; }
   .chat-bottom { padding: 0 12px 12px; }
 }
 @media (prefers-reduced-motion: reduce) {

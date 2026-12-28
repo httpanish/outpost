@@ -5,6 +5,7 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { startServer, type RunningServer } from '../../src/server/server.ts';
 import { Arxiv } from '../../src/server/arxiv.ts';
 import type { Library } from '../../src/engine/index.ts';
+import { RETRY_PART } from '../../src/shared/types.ts';
 import { FakeArxiv } from '../fake-arxiv.ts';
 import { FakeEngine } from '../fake-engine.ts';
 
@@ -272,6 +273,123 @@ test('keeps the steps of a stopped reply open', async ({ page, app }) => {
   await page.getByRole('button', { name: 'Stop' }).click();
   await expect(chat(page).getByText('Stopped.')).toBeVisible();
   await expect(chat(page).locator('.step.failed')).toContainText('Not finished');
+});
+
+const topOf = (page: Page) => chat(page).evaluate((element) => element.scrollTop);
+const jump = (page: Page) => page.getByRole('button', { name: 'Jump to latest' });
+
+test('opening a card at the bottom keeps it in view', async ({ page, app }) => {
+  await send(page, 'hello');
+  await expect.poll(() => app.engine.turns.length).toBe(1);
+  for (let i = 0; i < 20; i++) app.engine.step(`s${i}`, 'Searching the web', 'done', `query ${i}`);
+  app.engine.sayNext('t', 'Answer.');
+  app.engine.finish();
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  const summary = chat(page).getByRole('button', { name: /20 steps/ });
+  await summary.click();
+  await expect(jump(page)).toBeVisible();
+  const top = await topOf(page);
+  await box(page).fill('x');
+  await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled();
+  expect(await topOf(page)).toBe(top);
+  await summary.click();
+  await expect(jump(page)).toHaveCount(0);
+});
+
+test('a card that folds does not make a reader who scrolled up follow again', async ({ page, app }) => {
+  await send(page, 'hello');
+  await expect.poll(() => app.engine.turns.length).toBe(1);
+  app.engine.say('Line\n\n'.repeat(40));
+  for (let i = 0; i < 15; i++) app.engine.step(`s${i}`, 'Searching the web', 'done', `query ${i}`);
+  await expect(chat(page).locator('.step')).toHaveCount(15);
+  await chat(page).evaluate((element) => { element.scrollTop -= 300; });
+  await expect(jump(page)).toBeVisible();
+  app.engine.sayNext('t', 'Answer.');
+  await expect(chat(page).locator('.step')).toHaveCount(0);
+  await page.waitForTimeout(100);
+  const top = await topOf(page);
+  app.engine.sayNext('u', 'More\n\n'.repeat(40));
+  await expect(chat(page).getByText('More').first()).toBeAttached();
+  await expect(jump(page)).toBeVisible();
+  expect(await topOf(page)).toBe(top);
+  await chat(page).evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(jump(page)).toHaveCount(0);
+  app.engine.sayNext('v', 'Last\n\n'.repeat(40));
+  await expect(chat(page).getByText('Last').last()).toBeInViewport();
+});
+
+test('older messages do not move the view after a card was opened', async ({ page, app }) => {
+  for (let i = 0; i < 28; i++) {
+    await send(page, `question ${i}`);
+    await expect.poll(() => app.engine.turns.length).toBe(i + 1);
+    if (i === 6) for (let j = 0; j < 10; j++) app.engine.step(`s${j}`, 'Searching the web', 'done', `query ${j}`);
+    app.engine.sayNext('t', `answer ${i}`);
+    app.engine.finish();
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  }
+  await page.reload();
+  await expect(chat(page).getByText('answer 27')).toBeInViewport();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/messages?before=*', async (route) => { await held; await route.continue(); });
+  const summary = chat(page).getByRole('button', { name: /10 steps/ });
+  await summary.scrollIntoViewIfNeeded();
+  await summary.click();
+  await expect(chat(page).locator('.step')).toHaveCount(10);
+  await chat(page).evaluate((element) => { element.scrollTop = 100; });
+  await page.waitForTimeout(100);
+  const place = () => chat(page).getByText('question 5', { exact: true }).evaluate((element) => element.getBoundingClientRect().top);
+  const before = await place();
+  release();
+  await expect(chat(page).getByText('question 0', { exact: true })).toBeAttached();
+  expect(Math.abs(await place() - before)).toBeLessThan(2);
+});
+
+test('shows activity between steps, and a lost connection outside them', async ({ page, app }) => {
+  await send(page, 'hello');
+  await expect.poll(() => app.engine.turns.length).toBe(1);
+  const thinking = chat(page).getByText('Thinking', { exact: true });
+  app.engine.say("I'll look that up.");
+  await expect(chat(page).getByText("I'll look that up.")).toBeVisible();
+  await expect(thinking).toHaveCount(0);
+  app.engine.step('a', 'Searching the web', 'running', 'first');
+  await expect(chat(page).locator('.step.running')).toBeVisible();
+  await expect(thinking).toHaveCount(0);
+  app.engine.step('a', 'Searching the web', 'done', 'first');
+  await expect(thinking).toBeVisible();
+  app.engine.step(RETRY_PART, 'Connection problem, retrying', 'running');
+  await expect(chat(page).getByText('Connection problem, retrying')).toBeVisible();
+  await expect(chat(page).getByRole('button', { name: '1 step' })).toBeVisible();
+  await expect(thinking).toHaveCount(0);
+  app.engine.remove(RETRY_PART);
+  await expect(thinking).toBeVisible();
+  app.engine.finish();
+  await expect(thinking).toHaveCount(0);
+});
+
+test('a closed card stays closed when its first step is replaced', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.step('a', 'Searching the web', 'done', 'first');
+  app.engine.step('b', 'Searching the web', 'running', 'second');
+  await chat(page).getByRole('button', { name: /2 steps/ }).click();
+  app.engine.remove('a');
+  await expect(chat(page).getByRole('button', { name: /1 step/ })).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('a folded summary fits a narrow window while steps run', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.step('a', 'Searching the web', 'done');
+  app.engine.step('b', 'Getting a paper from arXiv', 'done');
+  app.engine.step('c', 'Reading the paper', 'failed');
+  app.engine.step('d', 'Searching the paper', 'running');
+  const summary = chat(page).getByRole('button', { name: /4 steps/ });
+  await expect(summary).toContainText('3 of 4');
+  await summary.click();
+  for (const width of [400, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(summary.locator('> svg')).toBeInViewport({ ratio: 1 });
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/steps-running-${width}.png` });
+  }
 });
 
 test('reports a paper that fails after its form is hidden', async ({ page, app }) => {

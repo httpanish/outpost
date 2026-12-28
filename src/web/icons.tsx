@@ -20,5 +20,4 @@ export const GlobeIcon = icon(<><circle cx="12" cy="12" r="8.5" /><path d="M3.5 
 export const BookIcon = icon(<path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5Zm0 0v13" />);
 export const DownloadIcon = icon(<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" />);
 export const ListIcon = icon(<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />);
-export const AlertIcon = icon(<path d="M12 4 3 19.5h18ZM12 10v4.5M12 17h.01" />);
 export const DotIcon = icon(<circle cx="12" cy="12" r="3.5" />);

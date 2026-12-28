@@ -25,6 +25,10 @@ export class FakeEngine implements Engine {
   step(id: string, label: string, state: 'running' | 'done' | 'failed', detail?: string, turn = -1) {
     this.at(turn).push({ type: 'part', part: { id, type: 'activity', label, state, ...(detail ? { detail } : {}) } });
   }
+  /** Takes a part back, as when Claude Code replaces a message. */
+  remove(partId: string, turn = -1) {
+    this.at(turn).push({ type: 'remove', partId });
+  }
   /** Adds a new piece of text after everything shown so far. */
   sayNext(id: string, text: string, turn = -1) {
     this.at(turn).push({ type: 'part', part: { id, type: 'text', text } });
