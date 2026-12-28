@@ -1,5 +1,33 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# outpost
+# Outpost
+
+A small local chat app for research bots, using the Claude Code installed on your computer.
+
+## Start
+
+You need Node 22.13 or newer, and [Claude Code](https://code.claude.com/docs) signed in.
+
+```
+npm install
+npm start
+```
+
+Then open the address it prints.
+
+| Command | Does |
+|---|---|
+| `npm run dev` | Starts Outpost with live reload |
+| `npm test` | Tests the engine and server with a fake Claude |
+| `npm run test:browser` | Tests the screen in Chrome, with a fake Claude |
+| `npm run engine-check` | Checks real Claude Code. Uses a little of your plan allowance. |
+| `npm run get-placeholders` | Downloads temporary character images, for noncommercial use only |
+
+| Setting | Default |
+|---|---|
+| `OUTPOST_PORT` | `4317` |
+| `OUTPOST_HOME` | `~/.outpost` |
+
+Specs are in [docs/specs](docs/specs).
 
 Created in [T3 Code](https://t3.codes).
