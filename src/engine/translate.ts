@@ -1,6 +1,7 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { EngineError, Part, PartChange } from '../shared/types.ts';
 import { engineError } from './errors.ts';
+import { PAPER_TOOLS, toolId } from './paper-tools.ts';
 
 export type Outcome = 'complete' | 'stopped' | 'failed';
 export type EngineEvent =
@@ -11,6 +12,11 @@ export type EngineEvent =
 const RETRY_PART = 'connection-retry';
 /** About 20 seconds. Left alone, Claude Code retries for three minutes. */
 const OFFLINE_ATTEMPTS = 6;
+/** What to show while each tool runs, and which of its inputs to show beside it. */
+const TOOLS = new Map<string, { label: string; detail?: string }>([
+  ['WebSearch', { label: 'Searching the web', detail: 'query' }],
+  ...Object.entries(PAPER_TOOLS).map(([name, shown]) => [toolId(name), shown] as const),
+]);
 type Activity = Extract<Part, { type: 'activity' }>;
 
 /** Turns the SDK's messages for one reply into engine events. */
@@ -114,8 +120,8 @@ export class Translator {
       if (event.content_block.type === 'text') {
         const id = this.addText(event.content_block.text);
         this.openText.set(this.messageId, [...(this.openText.get(this.messageId) ?? []), id]);
-      } else if (event.content_block.type === 'tool_use' && event.content_block.name === 'WebSearch') {
-        this.search(event.content_block.id);
+      } else if (event.content_block.type === 'tool_use') {
+        this.useTool(event.content_block.id, event.content_block.name);
       }
     } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
       const partId = this.openText.get(this.messageId)?.at(-1);
@@ -140,9 +146,8 @@ export class Translator {
         const streamed = this.openText.get(message.message.id)?.shift();
         if (streamed) this.emit({ type: 'part', part: { id: streamed, type: 'text', text: block.text } });
         this.partsByMessage.set(message.uuid, streamed ?? this.addText(block.text));
-      } else if (block.type === 'tool_use' && block.name === 'WebSearch') {
-        const query = (block.input as { query?: unknown }).query;
-        this.search(block.id, typeof query === 'string' ? query : undefined);
+      } else if (block.type === 'tool_use') {
+        this.useTool(block.id, block.name, block.input as Record<string, unknown>);
         this.partsByMessage.set(message.uuid, block.id);
       }
     }
@@ -164,9 +169,12 @@ export class Translator {
     return id;
   }
 
-  private search(id: string, detail?: string): void {
+  private useTool(id: string, name: string, input: Record<string, unknown> = {}): void {
+    const tool = TOOLS.get(name);
+    if (!tool) return;
+    const detail = tool.detail && input[tool.detail];
     const part: Activity = {
-      id, type: 'activity', label: 'Searching the web', state: 'running', ...(detail ? { detail } : {}),
+      id, type: 'activity', label: tool.label, state: 'running', ...(typeof detail === 'string' ? { detail } : {}),
     };
     this.running.set(id, part);
     this.emit({ type: 'part', part });
