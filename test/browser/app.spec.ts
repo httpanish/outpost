@@ -1,0 +1,239 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test as base, type Page } from '@playwright/test';
+import { startServer, type RunningServer } from '../../src/server/server.ts';
+import { FakeEngine } from '../fake-engine.ts';
+
+interface App { engine: FakeEngine; server: RunningServer; dataFolder: string }
+const test = base.extend<{ app: App }>({
+  app: async ({ page }, use) => {
+    const dataFolder = join(mkdtempSync(join(tmpdir(), 'outpost-browser-')), 'data');
+    const engine = new FakeEngine();
+    const server = await startServer({ port: 0, dataFolder, engine });
+    const problems: string[] = [];
+    page.on('pageerror', (error) => problems.push(error.message));
+    page.on('console', (message) => { if (message.type() === 'error' && !/Failed to load resource|ERR_/.test(message.text())) problems.push(message.text()); });
+    await page.goto(server.url);
+    await use({ engine, server, dataFolder });
+    await server.close();
+    expect(problems).toEqual([]);
+  },
+});
+
+const box = (page: Page, name = 'Scout') => page.getByRole('textbox', { name: `Message ${name}` });
+const chat = (page: Page) => page.getByRole('region', { name: 'Messages' });
+async function send(page: Page, text: string, name?: string) {
+  await box(page, name).fill(text);
+  await box(page, name).press('Enter');
+  await expect(chat(page).getByText(text, { exact: true })).toBeVisible();
+}
+async function createBot(page: Page, name: string) {
+  await page.getByRole('button', { name: 'New bot' }).click();
+  await page.getByLabel('Name').fill(name);
+  await page.getByLabel('Role').fill('Poet');
+  await page.getByLabel('Instructions').fill('Rhyme.');
+  await page.getByRole('radio', { name: 'cloud' }).check({ force: true });
+  await page.getByRole('radio', { name: 'pink' }).check({ force: true });
+  await page.getByRole('dialog').getByLabel('Model').selectOption('haiku');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(box(page, name)).toBeVisible();
+}
+
+test('chats with Scout, creates a bot, and stops only one of two replies', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.say('Working on **it**');
+  await expect(chat(page).locator('strong')).toHaveText('it');
+  await expect(page.getByRole('link', { name: /Scout/ })).toContainText('Replying…');
+  await createBot(page, 'Rhymer');
+  await send(page, 'a verse', 'Rhymer');
+  expect(app.engine.turns[1]).toMatchObject({ model: 'haiku', bot: { instructions: 'Rhyme.' } });
+  app.engine.say('Roses');
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await expect(chat(page).getByText('Stopped.')).toBeVisible();
+  await expect(chat(page).getByText('Roses')).toBeVisible();
+  await page.getByRole('link', { name: /Scout/ }).click();
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+  app.engine.finish(0);
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+});
+
+test('refreshing mid-reply shows the text so far and continues', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.say('First half, ');
+  await expect(chat(page).getByText('First half,')).toBeVisible();
+  await page.reload();
+  await expect(chat(page).getByText('First half,')).toBeVisible();
+  app.engine.say('second half.');
+  app.engine.finish();
+  await expect(chat(page).getByText('First half, second half.')).toBeVisible();
+});
+
+test('a reply cannot run HTML or load a remote image', async ({ page, app }) => {
+  const outside: string[] = [];
+  page.on('request', (request) => { if (!request.url().startsWith(app.server.url)) outside.push(request.url()); });
+  await send(page, 'hello');
+  app.engine.say('<img src=x onerror="document.title=\'hacked\'"><script>document.title="hacked"</script>\n\n![chart](https://example.com/c.png) [bad](javascript:alert(1))\n\nEnd.');
+  app.engine.finish();
+  await expect(chat(page).getByText('End.')).toBeVisible();
+  await expect(chat(page).getByRole('link', { name: 'chart' })).toHaveAttribute('target', '_blank');
+  await expect(chat(page).locator('.markdown img, .markdown script, a[href^="javascript"]')).toHaveCount(0);
+  await expect(page).toHaveTitle('Scout · Outpost');
+  expect(outside).toEqual([]);
+});
+
+test('edited instructions reach the next message and the chat stays', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.finish();
+  await page.getByRole('button', { name: /^Scout/ }).click();
+  await page.getByLabel('Instructions').fill('Speak like a pirate.');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Discard changes?' })).toBeVisible();
+  await page.getByRole('dialog', { name: 'Discard changes?' }).getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await send(page, 'again');
+  expect(app.engine.turns[1]).toMatchObject({ sessionId: 'session-1', bot: { instructions: 'Speak like a pirate.' } });
+  await expect(chat(page).getByText('hello')).toBeVisible();
+});
+
+test('starting fresh keeps unsaved edits open', async ({ page, app }) => {
+  expect(app.engine.turns).toEqual([]);
+  await page.getByRole('button', { name: /^Scout/ }).click();
+  await page.getByLabel('Instructions').fill('Unsaved words.');
+  await page.getByRole('button', { name: 'Start fresh' }).click();
+  await page.getByRole('dialog', { name: 'Start fresh?' }).getByRole('button', { name: 'Start fresh' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await expect(page.getByLabel('Instructions')).toHaveValue('Unsaved words.');
+});
+
+test('start fresh empties the chat; delete removes the bot', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.finish();
+  await page.getByRole('button', { name: /^Scout/ }).click();
+  await page.getByRole('button', { name: 'Start fresh' }).click();
+  await page.getByRole('dialog', { name: 'Start fresh?' }).getByRole('button', { name: 'Start fresh' }).click();
+  await expect(page.getByText('Send Scout a message to begin.')).toBeVisible();
+  await page.getByRole('button', { name: /^Scout/ }).click();
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('dialog', { name: 'Delete Scout?' }).getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Create a bot' }).click();
+  await expect(page.getByRole('dialog', { name: 'New bot' })).toBeVisible();
+});
+
+test('search, drafts, model menu and settings', async ({ page, app }) => {
+  await createBot(page, 'Rhymer');
+  await box(page, 'Rhymer').fill('unsent');
+  const search = page.getByRole('searchbox');
+  await search.fill('research');
+  await expect(page.getByRole('link', { name: /Rhymer/ })).toHaveCount(0);
+  await search.fill('zzz');
+  await page.getByRole('button', { name: 'Clear search' }).click();
+  await page.getByRole('link', { name: /Scout/ }).click();
+  await expect(box(page)).toHaveValue('');
+  await page.getByLabel('Model', { exact: true }).selectOption('haiku');
+  await send(page, 'hi');
+  expect(app.engine.turns[0]!.model).toBe('haiku');
+  await expect(page.getByText('Changes apply to the next message')).toBeVisible();
+  await page.getByRole('link', { name: /Rhymer/ }).click();
+  await expect(box(page, 'Rhymer')).toHaveValue('unsent');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('2.1.358')).toBeVisible();
+  await expect(page.getByText(app.dataFolder)).toBeVisible();
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await page.goBack();
+  await expect(box(page, 'Rhymer')).toBeVisible();
+});
+
+test('shows errors, and keeps the text when sending fails', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.finish(-1, { outcome: 'failed', error: { code: 'plan_limit', message: "You've reached your Claude plan limit.", resetsAt: Date.now() + 1000 } });
+  await expect(chat(page).getByText(/plan limit\. It resets at \d\d:\d\d/)).toBeVisible();
+  await page.route('**/messages', (route) => route.request().method() === 'POST' ? route.abort() : route.continue());
+  await box(page).fill('keep me');
+  await box(page).press('Enter');
+  await expect(page.getByRole('alert')).toContainText("Can't reach Outpost");
+  await expect(box(page)).toHaveValue('keep me');
+});
+
+test('follows new text only from the bottom, and loads older messages', async ({ page, app }) => {
+  for (let i = 0; i < 28; i++) {
+    await send(page, `question ${i}`);
+    app.engine.say(`answer ${i}`);
+    app.engine.finish();
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  }
+  await page.reload();
+  await expect(chat(page).getByText('answer 27')).toBeInViewport();
+  await expect(chat(page).getByText('question 0', { exact: true })).toHaveCount(0);
+  await chat(page).evaluate((element) => { element.scrollTop = 100; });
+  await expect(chat(page).getByText('question 0', { exact: true })).toBeAttached();
+  await expect(chat(page).getByText('answer 4', { exact: true })).toBeInViewport();
+  await page.getByRole('button', { name: 'Jump to latest' }).click();
+  await expect(chat(page).getByText('answer 27')).toBeInViewport();
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0);
+});
+
+test('reconnects without a refresh after the server restarts', async ({ page, app }) => {
+  await send(page, 'hello');
+  app.engine.say('Half');
+  await expect(chat(page).getByText('Half')).toBeVisible();
+  await app.server.close();
+  await expect(page.getByText('Reconnecting…')).toBeVisible();
+  const again = await startServer({ port: Number(new URL(app.server.url).port), dataFolder: app.dataFolder, engine: new FakeEngine() });
+  await expect(page.getByText('Reconnecting…')).toHaveCount(0);
+  await expect(chat(page).getByText('Outpost closed before this reply finished.')).toBeVisible();
+  await again.close();
+});
+
+test('works at 400px wide, without placeholder images', async ({ page, app }) => {
+  await page.route('**/api/characters', (route) => route.fulfill({ json: [] }));
+  await page.setViewportSize({ width: 400, height: 720 });
+  await page.goto(app.server.url);
+  await expect(page.locator('.character-shape').first()).toBeVisible();
+  await page.getByRole('link', { name: /Scout/ }).click();
+  await send(page, 'hello');
+  app.engine.say('| a | b |\n|---|---|\n| 1 | 2 |\n\n' + 'x'.repeat(200));
+  await expect(chat(page).getByRole('table')).toBeVisible();
+  await expect(page.getByText('Changes apply to the next message')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/narrow.png` });
+  await page.getByRole('button', { name: 'Back to bots' }).click();
+  await expect(page.getByRole('searchbox')).toBeVisible();
+});
+
+test('works by keyboard alone', async ({ page, app }) => {
+  await expect(box(page)).toBeFocused();
+  await page.keyboard.type('one');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('two');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => app.engine.turns[0]?.text).toBe('one\ntwo');
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(chat(page).getByText('Stopped.')).toBeVisible();
+  await expect(box(page)).toBeFocused();
+  const title = page.getByRole('button', { name: /^Scout/ });
+  await title.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('Name')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(title).toBeFocused();
+});
+
+test('screenshots', async ({ page, app }) => {
+  test.skip(!process.env.SHOTS);
+  await send(page, 'What is grokking?');
+  app.engine.say('**Grokking** is when a model suddenly generalises long after it has memorised its training data.\n\n- First seen on small maths tasks\n- [Grokfast](https://arxiv.org/abs/2405.20233) speeds it up\n\n```python\nloss.backward()\n```');
+  app.engine.finish();
+  await createBot(page, 'Rhymer');
+  await page.getByRole('link', { name: /Scout/ }).click();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${process.env.SHOTS}/chat.png` });
+  await page.getByRole('button', { name: /^Scout/ }).click();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: `${process.env.SHOTS}/panel.png` });
+});
