@@ -1,5 +1,5 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { EngineError, Part, PartChange } from '../shared/types.ts';
+import { RETRY_PART, type EngineError, type Part, type PartChange } from '../shared/types.ts';
 import { engineError } from './errors.ts';
 import { PAPER_TOOLS, toolId } from './paper-tools.ts';
 
@@ -9,7 +9,6 @@ export type EngineEvent =
   | PartChange
   | { type: 'end'; outcome: Outcome; error?: EngineError };
 
-const RETRY_PART = 'connection-retry';
 /** About 20 seconds. Left alone, Claude Code retries for three minutes. */
 const OFFLINE_ATTEMPTS = 6;
 /** What to show while each tool runs, and which of its inputs to show beside it. */

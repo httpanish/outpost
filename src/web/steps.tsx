@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useState, type ReactNode } from 'react';
 import type { Part } from '../shared/types.ts';
-import { AlertIcon, BookIcon, CheckIcon, ChevronIcon, CloseIcon, DotIcon, DownloadIcon, GlobeIcon, ListIcon, SearchIcon } from './icons.tsx';
+import { BookIcon, CheckIcon, ChevronIcon, CloseIcon, DotIcon, DownloadIcon, GlobeIcon, ListIcon, SearchIcon } from './icons.tsx';
 
 export type Step = Extract<Part, { type: 'activity' }>;
 
@@ -11,7 +11,6 @@ const ICONS: [start: string, icon: () => ReactNode][] = [
   ['Reading the paper', BookIcon],
   ['Getting ', DownloadIcon],
   ['Checking ', ListIcon],
-  ['Connection problem', AlertIcon],
 ];
 function StepIcon({ label }: { label: string }) {
   const Icon = ICONS.find(([start]) => label.startsWith(start))?.[1] ?? DotIcon;
@@ -21,14 +20,19 @@ function StepIcon({ label }: { label: string }) {
 export const Spinner = () => <span className="spinner" aria-hidden="true" />;
 
 /** Consecutive tool calls in a reply. They start open while `current`, then fold into one line. */
-export function Steps({ steps, streaming, current }: {
+export function Steps({ steps, streaming, current, onToggle }: {
   steps: Step[];
   streaming: boolean;
   /** Nothing has followed these steps, and the reply did not complete. */
   current: boolean;
+  /** The reader opened or closed the card, and its new height is in the page. */
+  onToggle: () => void;
 }) {
   const [chosen, setChosen] = useState<boolean | null>(null);
   const open = chosen ?? current;
+  useLayoutEffect(() => {
+    if (chosen !== null) onToggle();
+  }, [chosen, onToggle]);
   // A step still running in a reply that has ended was cut off.
   const stateOf = (step: Step) => (step.state === 'running' && !streaming ? 'failed' : step.state);
   const running = steps.some((step) => stateOf(step) === 'running');

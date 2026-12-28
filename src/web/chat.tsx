@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { messageText, type Bot } from '../shared/types.ts';
 import { Character } from './character.tsx';
 import { Composer } from './composer.tsx';
@@ -11,12 +11,15 @@ import { useStore } from './store.ts';
 const NEAR_BOTTOM = 60;
 const NEAR_TOP = 200;
 
+const nearBottom = (box: HTMLElement) => box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM;
+
 export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) {
   const store = useStore();
   const feed = store.feed(bot.id);
   const { messages } = feed;
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const lastTop = useRef(0);
   const loadingOlder = useRef(false);
   const [atBottom, setAtBottom] = useState(true);
   const [problem, setProblem] = useState('');
@@ -29,7 +32,16 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
     if (following.current) box.scrollTop = box.scrollHeight;
     else if (previous.current.firstId !== firstId) box.scrollTop += box.scrollHeight - previous.current.height;
     previous.current = { firstId, height: box.scrollHeight };
+    setAtBottom(following.current || nearBottom(box));
   });
+
+  // A card changes height without drawing the chat again, so record where that leaves the view.
+  const stepsToggled = useCallback(() => {
+    const box = scroller.current!;
+    previous.current.height = box.scrollHeight;
+    following.current = nearBottom(box);
+    setAtBottom(following.current);
+  }, []);
 
   function toBottom() {
     following.current = true;
@@ -39,8 +51,10 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
 
   function scrolled() {
     const box = scroller.current!;
-    const near = box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM;
-    following.current = near;
+    const near = nearBottom(box);
+    // When a card folds, the shorter chat can push the view up to its end. Only moving down starts following.
+    following.current = near && (following.current || box.scrollTop > lastTop.current);
+    lastTop.current = box.scrollTop;
     setAtBottom(near);
     if (box.scrollTop < NEAR_TOP && feed.hasMore && !loadingOlder.current) {
       loadingOlder.current = true;
@@ -90,7 +104,7 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
             message.sender === 'user' ? (
               <UserMessage key={message.id} message={message} />
             ) : (
-              <BotMessage key={message.id} message={message} botId={bot.id} canRetry={message.id === lastReply} name={bot.name} shape={bot.shape} colour={bot.colour} />
+              <BotMessage key={message.id} message={message} botId={bot.id} canRetry={message.id === lastReply} onToggleSteps={stepsToggled} name={bot.name} shape={bot.shape} colour={bot.colour} />
             ),
           )}
         </ol>

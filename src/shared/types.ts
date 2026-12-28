@@ -11,6 +11,9 @@ export type Part =
     }
   | { id: string; type: 'paper'; paper: PaperCard };
 
+/** The notice shown while Claude Code retries a lost connection. It is an activity, but not a tool call. */
+export const RETRY_PART = 'connection-retry';
+
 export interface PaperCard {
   arxivId: string;
   version: number;

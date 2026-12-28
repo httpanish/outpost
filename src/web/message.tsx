@@ -2,7 +2,7 @@ import { Fragment, memo, useState } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath, { type Options as MathOptions } from 'remark-math';
-import { messageText, paperId, type Bot, type ErrorCode, type Message, type PaperCard, type Part } from '../shared/types.ts';
+import { messageText, paperId, RETRY_PART, type Bot, type ErrorCode, type Message, type PaperCard, type Part } from '../shared/types.ts';
 import { Character } from './character.tsx';
 import { Equation } from './equation.tsx';
 import { errorText } from './format.ts';
@@ -80,7 +80,9 @@ function toBlocks(parts: Part[]): Block[] {
     }
     let work = blocks.at(-1);
     if (work?.type !== 'work') {
-      work = { id: part.id, type: 'work', steps: [], papers: [] };
+      // Numbered, because Claude Code can replace the group's first part while its card is open.
+      const groups = blocks.filter((block) => block.type === 'work').length;
+      work = { id: `work-${groups}`, type: 'work', steps: [], papers: [] };
       blocks.push(work);
     }
     if (part.type === 'activity') work.steps.push(part);
@@ -89,16 +91,19 @@ function toBlocks(parts: Part[]): Block[] {
   return blocks;
 }
 
-export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry }: {
+export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry, onToggleSteps }: {
   message: Message;
   botId: string;
+  onToggleSteps: () => void;
   /** Only the latest reply can be tried again. */
   canRetry: boolean;
 } & Pick<Bot, 'name' | 'shape' | 'colour'>) => {
   const streaming = message.status === 'streaming';
-  const parts = message.parts.filter((part) => part.type !== 'text' || part.text);
-  const waiting = streaming && !parts.some((part) => part.type === 'text' || (part.type === 'activity' && part.state === 'running'));
+  const retrying = streaming && message.parts.some((part) => part.id === RETRY_PART);
+  const parts = message.parts.filter((part) => part.id !== RETRY_PART && (part.type !== 'text' || part.text));
   const blocks = toBlocks(parts);
+  const working = parts.some((part) => part.type === 'activity' && part.state === 'running');
+  const waiting = streaming && !retrying && !working && blocks.at(-1)?.type !== 'text';
   return (
     <li className="from-bot">
       <Character shape={shape} colour={colour} size="small" />
@@ -110,12 +115,18 @@ export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry 
           ) : (
             <Fragment key={block.id}>
               {block.steps.length > 0 && (
-                <Steps steps={block.steps} streaming={streaming} current={message.status !== 'complete' && index === blocks.length - 1} />
+                <Steps
+                  steps={block.steps}
+                  streaming={streaming}
+                  current={message.status !== 'complete' && index === blocks.length - 1}
+                  onToggle={onToggleSteps}
+                />
               )}
               {block.papers.map((part) => <Paper key={part.id} paper={part.paper} />)}
             </Fragment>
           ),
         )}
+        {retrying && <p className="thinking"><Spinner />Connection problem, retrying</p>}
         {waiting && <p className="thinking"><Spinner />Thinking</p>}
         <Ending message={message} botId={botId} canRetry={canRetry} />
       </div>
