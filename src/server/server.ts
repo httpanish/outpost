@@ -1,0 +1,98 @@
+import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join, resolve } from 'node:path';
+import { getRequestListener } from '@hono/node-server';
+import type { Engine } from '../engine/index.ts';
+import { createApp } from './app.ts';
+import { Chats } from './chats.ts';
+import { Database } from './db.ts';
+import { EventHub } from './events.ts';
+import { CONTENT_POLICY, refusal, SECURITY_HEADERS } from './security.ts';
+import { SCOUT } from './scout.ts';
+import { StaticFiles } from './static.ts';
+
+const PROJECT = resolve(import.meta.dirname, '../..');
+
+type Handler = (request: IncomingMessage, response: ServerResponse) => void;
+
+export interface RunningServer {
+  url: string;
+  close(): Promise<void>;
+}
+
+export async function startServer({ port, dataFolder, engine, log = console.error, dev }: {
+  /** 0 picks a free port. */
+  port: number;
+  dataFolder: string;
+  engine: Engine;
+  log?: (message: string) => void;
+  /** Serves the screen with live reload instead of the built files. */
+  dev?: (server: Server) => Promise<{ handle: Handler; close(): Promise<void> }>;
+}): Promise<RunningServer> {
+  let handle: Handler = (_request, response) => refuse(response, 503, 'starting', 'Outpost is starting.');
+  const server = createServer((request, response) => {
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.setHeader(name, value);
+    // Live reload needs inline scripts, so the policy covers only the real app.
+    if (!dev) response.setHeader('content-security-policy', CONTENT_POLICY);
+    const refused = refusal(request.headers, (server.address() as AddressInfo).port);
+    if (refused) refuse(response, 403, 'refused', refused);
+    else handle(request, response);
+  });
+
+  // Take the port first: if Outpost is already running, its database must be left alone.
+  await listen(server, port);
+  try {
+    mkdirSync(dataFolder, { recursive: true, mode: 0o700 });
+    const file = join(dataFolder, 'outpost.db');
+    // The folder may already exist and be readable by others, so protect the file itself too.
+    closeSync(openSync(file, 'a', 0o600));
+    chmodSync(file, 0o600);
+    const db = new Database(file);
+    if (db.isNew) db.createBot(SCOUT);
+    db.markInterrupted();
+    const events = new EventHub();
+    const chats = new Chats(db, engine, (event) => events.send(event), log);
+    const files = new StaticFiles(join(PROJECT, 'dist'), join(PROJECT, 'assets/placeholder'));
+    const app = createApp({ chats, engine, events, files, dataFolder, log });
+    const appHandler = getRequestListener(app.fetch) as Handler;
+    const screen = await dev?.(server);
+    handle = (request, response) =>
+      screen && !/^\/(api|characters)\//.test(request.url ?? '')
+        ? screen.handle(request, response)
+        : appHandler(request, response);
+
+    let closed: Promise<void> | undefined;
+    return {
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      close: () =>
+        (closed ??= (async () => {
+          await chats.close();
+          events.close();
+          await screen?.close();
+          server.closeAllConnections();
+          await new Promise((done) => server.close(done));
+          db.close();
+        })()),
+    };
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+}
+
+function refuse(response: ServerResponse, status: number, code: string, message: string): void {
+  response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code, message } }));
+}
+
+function listen(server: Server, port: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once('error', (error: NodeJS.ErrnoException) => {
+      reject(error.code === 'EADDRINUSE'
+        ? new Error(`Port ${port} is taken. Outpost may already be running: http://127.0.0.1:${port}\n` +
+            'To use another port, set OUTPOST_PORT.')
+        : error);
+    });
+    server.listen(port, '127.0.0.1', resolve);
+  });
+}

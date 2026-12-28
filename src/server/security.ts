@@ -1,0 +1,32 @@
+import type { IncomingHttpHeaders } from 'node:http';
+
+/**
+ * Any website open in the browser can try to call a local server. Returns why a request is
+ * refused, or null. `same-site` is refused too, because other apps on localhost count as that.
+ */
+export function refusal(headers: IncomingHttpHeaders, port: number): string | null {
+  const { host, origin } = headers;
+  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return 'Unknown address.';
+  if (origin !== undefined && origin !== `http://${host}`) return 'Requests from other sites are refused.';
+  const site = headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') {
+    return `Outpost can't be opened from another page. Type http://${host} into the address bar.`;
+  }
+  return null;
+}
+
+export const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+};
+
+export const CONTENT_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
