@@ -77,7 +77,17 @@ Searching adds nothing to the chat. The bot still calls `add_paper` for papers i
 
 ### In the reply
 
-The step reads **Searching for papers**, with the query beside it and the search icon. "Searching the paper" stays the label for `search_paper`.
+Each step says what the tool did and to which paper, not just what the bot typed.
+
+| Tool | Label | Detail |
+|---|---|---|
+| `find_papers` | Searching for papers | The query |
+| `add_paper` | Getting a paper from arXiv | The number, then the title once it is added |
+| `list_papers` | Checking this chat's papers | The title, "2 papers" or "No papers yet" |
+| `read_paper_section` | Reading a section | *3 Method · Grokfast: Accelerated Grokking…*, with ", part 2" for a later part |
+| `search_paper` | Searching inside papers | *"low-pass filter" · Grokfast…*, or "· 2 papers" when it searches several |
+
+Titles are cut to about 60 characters. If the section or paper can't be matched, the step shows what the bot asked for in quotes. Steps in older messages keep their old wording.
 
 ### Instructions to bots
 

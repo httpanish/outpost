@@ -7,9 +7,8 @@ export type Step = Extract<Part, { type: 'activity' }>;
 /** Labels come from the engine and are saved with old messages. An unknown one gets a plain dot. */
 const ICONS: [start: string, icon: () => ReactNode][] = [
   ['Searching the web', GlobeIcon],
-  ['Searching the paper', SearchIcon],
-  ['Searching for papers', SearchIcon],
-  ['Reading the paper', BookIcon],
+  ['Searching ', SearchIcon],
+  ['Reading ', BookIcon],
   ['Getting ', DownloadIcon],
   ['Checking ', ListIcon],
 ];

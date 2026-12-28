@@ -135,10 +135,11 @@ export function createEngine(settings: EngineSettings): Engine {
   }
 
   async function reply(chat: Chat, turn: Turn, state: { stopRequested: boolean }, emit: (event: EngineEvent) => void) {
-    let translator = new Translator(emit);
+    const papers = () => library.papers(turn.chatId);
+    let translator = new Translator(emit, papers);
     try {
       for (const attempt of attempts(chat, turn, JSON.stringify(turn.bot))) {
-        translator = new Translator(emit);
+        translator = new Translator(emit, papers);
         try {
           if (attempt.open) {
             closeProcess(chat);

@@ -242,9 +242,9 @@ test('lists tool calls as they run, then folds them away', async ({ page, app })
   app.engine.step('a', 'Searching the web', 'done', 'grokking speed-up');
   app.engine.step('b', 'Getting a paper from arXiv', 'running', '2405.20233');
   await app.library.add(app.engine.turns[0]!.chatId, '2405.20233');
-  app.engine.step('b', 'Getting a paper from arXiv', 'done', '2405.20233');
-  app.engine.step('c', 'Reading the paper', 'failed', '9.9');
-  app.engine.step('d', 'Searching the paper', 'running', 'low-pass filter');
+  app.engine.step('b', 'Getting a paper from arXiv', 'done', 'Grokfast: Accelerated Grokking');
+  app.engine.step('c', 'Reading a section', 'failed', '"9.9" · Grokfast');
+  app.engine.step('d', 'Searching inside papers', 'running', '"low-pass filter" · Grokfast');
   const steps = chat(page).locator('.step');
   await expect(steps).toHaveCount(4);
   await expect(steps.nth(2)).toContainText('Not finished');
@@ -252,7 +252,7 @@ test('lists tool calls as they run, then folds them away', async ({ page, app })
   const summary = chat(page).getByRole('button', { name: /4 steps/ });
   await expect(summary).toContainText('3 of 4');
   await shot('steps-running');
-  app.engine.step('d', 'Searching the paper', 'done', 'low-pass filter');
+  app.engine.step('d', 'Searching inside papers', 'done', '"low-pass filter" · Grokfast');
   app.engine.sayNext('t', 'Grokfast filters the gradients.');
   await expect(steps).toHaveCount(0);
   await expect(summary).toHaveAttribute('aria-expanded', 'false');
@@ -384,8 +384,8 @@ test('a folded summary fits a narrow window while steps run', async ({ page, app
   await send(page, 'hello');
   app.engine.step('a', 'Searching the web', 'done');
   app.engine.step('b', 'Getting a paper from arXiv', 'done');
-  app.engine.step('c', 'Reading the paper', 'failed');
-  app.engine.step('d', 'Searching the paper', 'running');
+  app.engine.step('c', 'Reading a section', 'failed');
+  app.engine.step('d', 'Searching inside papers', 'running');
   const summary = chat(page).getByRole('button', { name: /4 steps/ });
   await expect(summary).toContainText('3 of 4');
   await summary.click();

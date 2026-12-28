@@ -403,14 +403,55 @@ describe('papers', () => {
     expect(prompt).toContain('retraction or withdrawal notice');
   });
 
-  it('shows reading as activity', async () => {
+  /** The steps shown for these tool calls, in a chat with these papers. */
+  async function steps(papers: Paper[], calls: [name: string, input: Record<string, unknown>][], onResult = () => {}) {
     const { engine } = setup(async function* () {
       yield init();
-      yield assistant('m1', [{ type: 'tool_use', id: 't1', name: 'mcp__outpost__read_paper_section', input: { section: '2.1 Filter Design' } }]);
-      yield { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: '' }] } };
+      for (const [index, [name, input]] of calls.entries()) {
+        yield assistant(`m${index}`, [{ type: 'tool_use', id: `t${index}`, name: `mcp__outpost__${name}`, input }]);
+        onResult();
+        yield { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: `t${index}`, content: '' }] } };
+      }
       yield ok;
-    });
-    expect((await collect(engine.send(turn()))).parts).toMatchObject([{ label: 'Reading the paper', detail: '2.1 Filter Design', state: 'done' }]);
+    }, { library: { papers: () => papers, add: async () => grokfast, search: async () => [] } });
+    const { parts } = await collect(engine.send(turn()));
+    return parts.map((part) => (part.type === 'activity' ? [part.label, part.detail] : []));
+  }
+
+  it('names the section and paper being read', async () => {
+    expect(await steps([grokfast], [
+      ['read_paper_section', { section: '2.1' }],
+      ['read_paper_section', { section: 'abstract' }],
+      ['read_paper_section', { section: '10', part: 2 }],
+      ['read_paper_section', { section: '7' }],
+    ])).toEqual([
+      ['Reading a section', '2.1 Filter Design · Grokfast'],
+      ['Reading a section', 'Abstract · Grokfast'],
+      ['Reading a section', '10 Appendix, part 2 · Grokfast'],
+      ['Reading a section', '"7" · Grokfast'],
+    ]);
+    expect(await steps([grokfast, adam], [
+      ['read_paper_section', { section: '1', paper: '2405.20233' }], ['read_paper_section', { section: '1' }],
+    ])).toEqual([['Reading a section', '1 Introduction · Grokfast'], ['Reading a section', '"1"']]);
+  });
+
+  it('says which papers are searched or listed', async () => {
+    expect(await steps([grokfast], [['search_paper', { query: 'window' }], ['list_papers', {}]])).toEqual([
+      ['Searching inside papers', '"window" · Grokfast'], ["Checking this chat's papers", 'Grokfast'],
+    ]);
+    expect(await steps([grokfast, adam], [['search_paper', { query: 'window' }], ['search_paper', { query: 'x', paper: '1412.6980' }], ['list_papers', {}]])).toEqual([
+      ['Searching inside papers', '"window" · 2 papers'], ['Searching inside papers', '"x" · Adam'], ["Checking this chat's papers", '2 papers'],
+    ]);
+    expect(await steps([], [['list_papers', {}]])).toEqual([["Checking this chat's papers", 'No papers yet']]);
+    const long = { ...grokfast, title: 'A very long title '.repeat(10).trim() };
+    expect((await steps([long], [['list_papers', {}]]))[0]![1]).toMatch(/^A very long title .{20,45}…$/);
+  });
+
+  it('names a paper once it has been added', async () => {
+    const papers: Paper[] = [];
+    expect(await steps(papers, [['add_paper', { paper: 'arXiv:2405.20233' }]], () => papers.push(grokfast)))
+      .toEqual([['Getting a paper from arXiv', 'Grokfast']]);
+    expect(await steps([], [['add_paper', { paper: '9999.99999' }]])).toEqual([['Getting a paper from arXiv', '9999.99999']]);
   });
 });
 
