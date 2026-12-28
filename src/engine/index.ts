@@ -9,12 +9,12 @@ import {
 import { paperId, type EngineStatus, type Model, type Paper } from '../shared/types.ts';
 import { engineError } from './errors.ts';
 import { sessionOptions, systemPrompt, type Persona } from './options.ts';
-import { LibraryProblem, paperServer, type Library } from './paper-tools.ts';
+import { LibraryProblem, paperServer, warning, type Library } from './paper-tools.ts';
 import { Queue } from './queue.ts';
 import { checkSetup, findClaude } from './setup.ts';
 import { Translator, type EngineEvent } from './translate.ts';
 
-export { LibraryProblem, PAPERS_PER_REPLY, type Library } from './paper-tools.ts';
+export { LibraryProblem, PAPERS_PER_REPLY, SEARCHES_PER_REPLY, type Library } from './paper-tools.ts';
 export type { EngineEvent } from './translate.ts';
 
 export interface Turn {
@@ -76,6 +76,7 @@ interface Chat {
 const NO_LIBRARY: Library = {
   papers: () => [],
   add: async () => { throw new LibraryProblem('Papers are not available.'); },
+  search: async () => { throw new LibraryProblem('Paper search is not available.'); },
 };
 
 export function createEngine(settings: EngineSettings): Engine {
@@ -292,7 +293,7 @@ class NotInstalled extends Error {}
 /** Papers can be added at any time, so each message says which ones the bot can read. */
 function papersNote(papers: Paper[]): string {
   if (!papers.length) return '';
-  return `\n\n[Added by Outpost. Papers in this chat: ${papers.map((paper) => `${paperId(paper)} "${paper.title}"`).join('; ')}]`;
+  return `\n\n[Added by Outpost. Papers in this chat: ${papers.map((paper) => `${paperId(paper)} "${paper.title}"${warning(paper) && ` (${warning(paper)})`}`).join('; ')}]`;
 }
 
 function withHistory(turn: Turn): string {

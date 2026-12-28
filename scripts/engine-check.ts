@@ -122,6 +122,7 @@ const checks: Record<string, () => Promise<void>> = {
     const { engine } = newEngine('papers', process.env, {
       papers: (chatId) => (chatId === 'check' ? [paper] : []),
       add: async () => { throw new Error('Should not add a paper'); },
+      search: async () => { throw new Error('Should not search'); },
     });
     const seen: string[] = [];
     const result = await run(engine, turn('How long did the kettle take to boil, and which section says so?'), (event) => {
@@ -135,6 +136,7 @@ const checks: Record<string, () => Promise<void>> = {
   async 'finds a paper by searching, adds it and reads it'() {
     const papers: Paper[] = [];
     const asked: string[] = [];
+    let searches = 0;
     const { engine } = newEngine('find', process.env, {
       papers: () => papers,
       add: async (_chatId, number) => {
@@ -146,8 +148,16 @@ const checks: Record<string, () => Promise<void>> = {
         });
         return papers[0]!;
       },
+      search: async () => {
+        searches++;
+        return [{
+          arxivId: '2405.20233', title: 'Grokfast: Accelerated Grokking by Amplifying Slow Gradients', authors: ['Jaerin Lee'],
+          year: 2024, citations: 61, abstract: 'We accelerate grokking.', notice: 'none',
+        }];
+      },
     });
     const result = await run(engine, turn('Find the arXiv paper "Grokfast: Accelerated Grokking by Amplifying Slow Gradients", read its Test Notes section, and tell me the secret window.'));
+    expect(searches > 0, 'never used paper search');
     expect(asked.length > 0, `never added it: ${result.text}`);
     expect(/7,?319/.test(result.text), result.text);
     await engine.shutdown();

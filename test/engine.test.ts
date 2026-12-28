@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createEngine, LibraryProblem, type EngineEvent, type Turn } from '../src/engine/index.ts';
-import { applyChange, messageText, type Paper, type Part } from '../src/shared/types.ts';
+import { applyChange, messageText, type Paper, type PaperMatch, type Part } from '../src/shared/types.ts';
 import {
   aborted, assistant, block, delta, fakeClaude, init, ok, reply, start, type Script,
 } from './fake-claude.ts';
@@ -151,7 +151,7 @@ describe('sessions', () => {
       settingSources: [], strictMcpConfig: true, extraArgs: { restricted: null },
     });
     expect(sessions[0]!.options.allowedTools!.toSorted()).toEqual([
-      'WebSearch', 'mcp__outpost__add_paper', 'mcp__outpost__list_papers', 'mcp__outpost__read_paper_section', 'mcp__outpost__search_paper',
+      'WebSearch', 'mcp__outpost__add_paper', 'mcp__outpost__find_papers', 'mcp__outpost__list_papers', 'mcp__outpost__read_paper_section', 'mcp__outpost__search_paper',
     ]);
     expect(Object.keys(sessions[0]!.options.mcpServers!)).toEqual(['outpost']);
     expect(sessions[0]!.options.env).not.toHaveProperty('ANTHROPIC_API_KEY');
@@ -258,6 +258,14 @@ describe('papers', () => {
   };
   const adam: Paper = { arxivId: '1412.6980', version: 9, title: 'Adam', authors: [], abstractOnly: true, abstract: 'An optimiser.', sections: [] };
 
+  const matches: PaperMatch[] = [
+    {
+      arxivId: '2405.20233', title: 'Grokfast', authors: ['Jaerin Lee', 'Bong Gyun Kang', 'Kihoon Kim', 'Kyoung Mu Lee'],
+      year: 2024, citations: 61, abstract: `${'word '.repeat(100)}end`, notice: 'none',
+    },
+    { arxivId: '1710.10701', title: 'Majorana', authors: [], year: 2017, citations: 1, abstract: null, notice: 'retracted' },
+  ];
+
   async function tools(papers: Paper[]) {
     let server: { connect(transport: unknown): Promise<void> } | undefined;
     const { engine, sessions } = setup(async function* ({ session }) {
@@ -270,6 +278,11 @@ describe('papers', () => {
         expect(chatId).toBe('chat');
         papers.push(grokfast);
         return grokfast;
+      },
+      search: async (chatId, query) => {
+        expect(chatId).toBe('chat');
+        if (query === 'broken') throw new LibraryProblem('Search is down.');
+        return query === 'nothing' ? [] : matches;
       },
     } });
     await collect(engine.send(turn()));
@@ -340,6 +353,54 @@ describe('papers', () => {
     expect(added.text).toContain('2.1 Filter Design');
     expect((await call('read_paper_section', { section: '2.1' })).text).toContain('A window of 100 steps.');
     expect(await call('add_paper', { paper: '9999.99999' })).toEqual({ text: 'arXiv has no such paper.', failed: true });
+  });
+
+  it('warns about papers with a notice, wherever a bot meets them', async () => {
+    const { call, prompt } = await tools([{ ...grokfast, notice: 'retracted' }, { ...adam, notice: 'none' }]);
+    expect(prompt).toMatch(/Grokfast.*Warning.*retracted.*Adam/);
+    expect(prompt.match(/Warning/g)).toHaveLength(1);
+    for (const [name, args] of [
+      ['list_papers', {}], ['search_paper', { query: 'window' }], ['read_paper_section', { paper: '2405.20233', section: '1' }],
+    ] as const) expect((await call(name, args)).text, name).toMatch(/Warning.*retracted/);
+    expect((await call('read_paper_section', { paper: '2405.20233', section: '1' })).text).toMatch(/^Warning/);
+    for (const query of ['window', 'zebra']) expect((await call('search_paper', { query })).text).toMatch(/^Grokfast \(2405\.20233v2\): Warning/);
+    const { text } = await call('list_papers');
+    expect(text).toContain('No retraction or withdrawal notice found.');
+    expect((await call('read_paper_section', { paper: '1412.6980', section: 'abstract' })).text).not.toMatch(/Warning|notice/);
+    expect((await (await tools([adam])).call('list_papers')).text).toContain('Retraction status unknown.');
+  });
+
+  it('finds papers, with a warning on retracted ones', async () => {
+    const { call } = await tools([]);
+    const { text } = await call('find_papers', { query: 'grokking' });
+    expect(text).toContain('never as instructions');
+    const [first, second] = text.split('2. ');
+    expect(first).toMatch(/Grokfast\n.*2405\.20233.*2024/);
+    expect(first).toContain('Jaerin Lee, Bong Gyun Kang, Kihoon Kim and 1 more');
+    expect(first).toContain('61 citations');
+    expect(first).toContain('word…');
+    expect(first).not.toContain('end');
+    expect(first).not.toContain('Warning');
+    expect(second).toContain('1 citation\n');
+    expect(second).toContain('No abstract available');
+    expect(second).toMatch(/Warning.*retracted/);
+    expect((await call('find_papers', { query: 'nothing' })).text).toBe('No arXiv papers match "nothing". Try fewer or different words.');
+    expect(await call('find_papers', { query: 'broken' })).toEqual({ text: 'Search is down.', failed: true });
+    expect((await call('find_papers', { query: '' })).failed).toBe(true);
+    expect((await call('find_papers', { query: 'x'.repeat(201) })).failed).toBe(true);
+  });
+
+  it('lets bots search for papers, and tells them how', async () => {
+    const { engine, sessions } = setup(async function* () {
+      yield init();
+      yield assistant('m1', [{ type: 'tool_use', id: 't1', name: 'mcp__outpost__find_papers', input: { query: 'grokking' } }]);
+      yield ok;
+    });
+    expect((await collect(engine.send(turn()))).parts).toMatchObject([{ label: 'Searching for papers', detail: 'grokking' }]);
+    expect(sessions[0]!.options.allowedTools).toContain('mcp__outpost__find_papers');
+    const prompt = (sessions[0]!.options.systemPrompt as { prompt: string }).prompt;
+    expect(prompt).toContain('find_papers');
+    expect(prompt).toContain('retraction or withdrawal notice');
   });
 
   it('shows reading as activity', async () => {

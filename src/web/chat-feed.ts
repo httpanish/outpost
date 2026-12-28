@@ -9,6 +9,8 @@ type Update = Extract<ServerEvent, { type: 'message' | 'message-change' }>;
 export class ChatFeed {
   messages: Message[] = [];
   hasMore = false;
+  /** Goes up each time the chat is started fresh. */
+  resets = 0;
   state: 'loading' | 'ready' | 'failed' = 'loading';
   /** Updates that arrive during a load, which may be newer than what it returns. */
   private waiting: Update[] = [];
@@ -50,6 +52,7 @@ export class ChatFeed {
 
   handle(event: ServerEvent): void {
     if (event.type === 'chat-reset' && event.botId === this.botId) {
+      this.resets++;
       this.messages = [];
       this.hasMore = false;
       this.waiting = []; // These belong to the chat that just ended.

@@ -20,6 +20,7 @@ const newMessage = z.strictObject({
   text: z.string().trim().min(1, 'Write a message first.').max(LIMITS.message),
 });
 
+const paperSearch = z.string().trim().min(1, 'Write some words to search for.').max(200, 'Use up to 200 characters.');
 const newPaper = z.strictObject({ link: z.string().trim().max(500) });
 
 export function createApp({ chats, engine, events, files, dataFolder, log }: {
@@ -95,6 +96,11 @@ export function createApp({ chats, engine, events, files, dataFolder, log }: {
   api.post('/bots/:id/papers', async (c) => {
     const { link } = await body(c, newPaper);
     return c.json(await chats.addPaper(c.req.param('id'), link), 201);
+  });
+  api.get('/bots/:id/papers/search', async (c) => {
+    const query = paperSearch.safeParse(c.req.query('query') ?? '');
+    if (!query.success) throw new RequestError(400, 'invalid', query.error.issues[0]!.message);
+    return c.json(await chats.searchForUser(c.req.param('id'), query.data, c.req.raw.signal));
   });
   api.post('/bots/:id/stop', (c) => {
     chats.stop(c.req.param('id'));

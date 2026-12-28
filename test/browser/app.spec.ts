@@ -4,26 +4,30 @@ import { join } from 'node:path';
 import { expect, test as base, type Page } from '@playwright/test';
 import { startServer, type RunningServer } from '../../src/server/server.ts';
 import { Arxiv } from '../../src/server/arxiv.ts';
+import { OpenAlex } from '../../src/server/openalex.ts';
 import type { Library } from '../../src/engine/index.ts';
 import { RETRY_PART } from '../../src/shared/types.ts';
 import { FakeArxiv } from '../fake-arxiv.ts';
 import { FakeEngine } from '../fake-engine.ts';
+import { FakeOpenAlex, GROKFAST } from '../fake-openalex.ts';
 
-interface App { engine: FakeEngine; library: Library; arxiv: FakeArxiv; server: RunningServer; dataFolder: string }
+interface App { engine: FakeEngine; library: Library; arxiv: FakeArxiv; openAlex: FakeOpenAlex; server: RunningServer; dataFolder: string }
 const test = base.extend<{ app: App }>({
   app: async ({ page }, use) => {
     const dataFolder = join(mkdtempSync(join(tmpdir(), 'outpost-browser-')), 'data');
     const engine = new FakeEngine();
     const arxiv = new FakeArxiv();
+    const openAlex = new FakeOpenAlex();
     let library!: Library;
     const server = await startServer({
       port: 0, dataFolder, createEngine: (given) => { library = given; return engine; }, arxiv: new Arxiv({ fetch: arxiv.fetch, gapMs: 0 }),
+      openAlex: new OpenAlex({ fetch: openAlex.fetch }),
     });
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error' && !/Failed to load resource|ERR_/.test(message.text())) problems.push(message.text()); });
     await page.goto(server.url);
-    await use({ engine, library, arxiv, server, dataFolder });
+    await use({ engine, library, arxiv, openAlex, server, dataFolder });
     await server.close();
     expect(problems).toEqual([]);
   },
@@ -189,7 +193,7 @@ test('reconnects without a refresh after the server restarts', async ({ page, ap
   await app.server.close();
   const engine = new FakeEngine();
   await expect(page.getByText('Reconnecting…')).toBeVisible();
-  const again = await startServer({ port: Number(new URL(app.server.url).port), dataFolder: app.dataFolder, createEngine: () => engine });
+  const again = await startServer({ port: Number(new URL(app.server.url).port), dataFolder: app.dataFolder, createEngine: () => engine, openAlex: new OpenAlex({ fetch: app.openAlex.fetch }) });
   await expect(page.getByText('Reconnecting…')).toHaveCount(0);
   await expect(chat(page).getByText('Outpost closed before this reply finished.')).toBeVisible();
   await page.getByRole('button', { name: 'Retry' }).click();
@@ -483,4 +487,132 @@ test('screenshots', async ({ page, app }) => {
   await page.getByRole('button', { name: /^Scout/ }).click();
   await page.waitForTimeout(200);
   await page.screenshot({ path: `${process.env.SHOTS}/panel.png` });
+});
+
+const card = (page: Page, name: string | RegExp) => chat(page).getByRole('article', { name });
+const addLink = (app: App, id: string, link: string) =>
+  fetch(`${app.server.url}/api/bots/${id}/papers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ link }) });
+const scoutId = async (app: App) => ((await (await fetch(`${app.server.url}/api/bots`)).json()) as { id: string }[])[0]!.id;
+
+test('shows whether each paper has a retraction notice', async ({ page, app }) => {
+  const kinds = [
+    ['2401.00001', { pulled: true, retracted: true, notice: 'https://openalex.org/W3134090340' }, 'Retracted'],
+    ['2401.00002', { pulled: true }, 'Withdrawn or removed'],
+    ['2401.00003', { retracted: true }, 'Retraction notice, may be replaced'],
+    ['2401.00004', {}, 'No notice found'],
+    ['2401.00005', null, 'Status unknown'],
+  ] as const;
+  const id = await scoutId(app);
+  for (const [paper, flags, badge] of kinds) {
+    app.arxiv.papers.set(paper, { version: 1, title: `Paper ${badge}` });
+    if (flags) app.openAlex.works.set(paper, { title: badge, arxiv: paper, ...flags });
+    await addLink(app, id, `https://arxiv.org/abs/${paper}`);
+    await expect(card(page, `Paper ${badge}`).locator('.badge')).toContainText(badge);
+  }
+  const retracted = card(page, 'Paper Retracted');
+  await expect(retracted).toContainText('This may refer to the published version. Check the details before relying on it.');
+  await expect(retracted.getByRole('link', { name: 'Details' })).toHaveAttribute('href', 'https://openalex.org/W3134090340');
+  const fine = card(page, 'Paper No notice found');
+  await expect(fine.getByRole('link', { name: 'Details' })).toHaveCount(0);
+  await expect(fine.getByRole('tooltip')).toBeHidden();
+  await fine.locator('.badge').focus();
+  await expect(fine.getByRole('tooltip')).toContainText("doesn't mean the paper is correct");
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/badges.png` });
+  await page.reload();
+  await expect(retracted.locator('.badge')).toHaveText('Retracted');
+});
+
+test('updates a badge while the chat is open', async ({ page, app }) => {
+  let release = () => {};
+  app.openAlex.hold = new Promise((resolve) => (release = resolve));
+  app.openAlex.works.set('2405.20233', { ...GROKFAST, pulled: true, retracted: true });
+  await addLink(app, await scoutId(app), 'https://arxiv.org/abs/2405.20233');
+  await expect(card(page, /Grokfast/)).toBeVisible();
+  await expect(card(page, /Grokfast/).locator('.badge')).toHaveCount(0);
+  release();
+  await expect(card(page, /Grokfast/).locator('.badge')).toHaveText('Retracted');
+});
+
+test('searches from + and adds several papers', async ({ page, app }) => {
+  app.arxiv.papers.set('1710.10701', { version: 1, title: 'Majorana' });
+  app.openAlex.results = [
+    GROKFAST,
+    { title: 'Adam: A Method for Stochastic Optimization', arxiv: '1412.6980', authors: ['Diederik Kingma'], citations: 1 },
+    { title: 'Quantized Majorana conductance', arxiv: '1710.10701', pulled: true, retracted: true },
+  ];
+  await page.getByRole('button', { name: 'Add a paper' }).click();
+  const field = page.getByRole('textbox', { name: 'arXiv link or search words' });
+  const form = page.locator('.add-paper');
+  await field.fill('2405.20233');
+  await expect(form.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+  await field.fill('faster grokking');
+  await form.getByRole('button', { name: 'Search', exact: true }).click();
+  const results = page.getByRole('list', { name: 'Search results' }).getByRole('listitem');
+  await expect(results).toHaveCount(3);
+  await expect(results.nth(0)).toContainText('Jaerin Lee, Bong Gyun Kang, Kihoon Kim and 1 more');
+  await expect(results.nth(0)).toContainText('2024');
+  await expect(results.nth(0).locator('.badge')).toHaveCount(0);
+  await expect(results.nth(1)).toContainText('1 citation');
+  await expect(results.nth(2).locator('.badge')).toHaveText('Retracted');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/search.png` });
+  await results.nth(0).getByRole('button', { name: /^Add/ }).click();
+  await expect(card(page, /Grokfast/)).toBeVisible();
+  await expect(results.nth(0).getByRole('button')).toHaveText('Added');
+  await expect(results.nth(0).getByRole('button')).toBeDisabled();
+  await results.nth(1).getByRole('button', { name: /^Add/ }).click();
+  await expect(card(page, 'Adam')).toBeVisible();
+  expect(app.engine.turns).toEqual([]);
+  expect(app.openAlex.searches()).toHaveLength(1);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await expect(field).toBeInViewport();
+  for (const button of [form.getByRole('button', { name: 'Close' }), results.nth(0).getByRole('button')]) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+  }
+  await expect(box(page)).toBeInViewport();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/search-narrow.png` });
+  await field.press('Escape');
+  await expect(results).toHaveCount(0);
+  await expect(box(page)).toBeFocused();
+});
+
+test('says when a search finds nothing or fails', async ({ page, app }) => {
+  await page.getByRole('button', { name: 'Add a paper' }).click();
+  const field = page.getByRole('textbox', { name: 'arXiv link or search words' });
+  await field.fill('zebra kettles');
+  await field.press('Enter');
+  await expect(page.getByText('No arXiv papers match "zebra kettles". Try fewer or different words.')).toBeVisible();
+  app.openAlex.refillsIn = 60;
+  await field.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('daily limit');
+});
+
+test('checks papers again when their chat is reopened a day later', async ({ page, app }) => {
+  app.openAlex.works.set('2405.20233', GROKFAST);
+  await addLink(app, await scoutId(app), 'https://arxiv.org/abs/2405.20233');
+  await expect(card(page, /Grokfast/).locator('.badge')).toContainText('No notice found');
+  await createBot(page, 'Rhymer');
+  app.openAlex.works.set('2405.20233', { ...GROKFAST, pulled: true, retracted: true });
+  const now = Date.now;
+  Date.now = () => now() + 25 * 60 * 60_000; // The server runs in this process.
+  try {
+    await page.getByRole('link', { name: /Scout/ }).click();
+    await expect(card(page, /Grokfast/).locator('.badge')).toHaveText('Retracted');
+  } finally {
+    Date.now = now;
+  }
+});
+
+test('search results follow what is in the chat', async ({ page, app }) => {
+  app.openAlex.results = [GROKFAST];
+  await page.getByRole('button', { name: 'Add a paper' }).click();
+  const field = page.getByRole('textbox', { name: 'arXiv link or search words' });
+  await field.fill('grokking');
+  await field.press('Enter');
+  const button = page.getByRole('list', { name: 'Search results' }).getByRole('button');
+  await expect(button).toHaveText('Add');
+  await addLink(app, await scoutId(app), 'https://arxiv.org/abs/2405.20233');
+  await expect(button).toHaveText('Added');
+  await fetch(`${app.server.url}/api/bots/${await scoutId(app)}/start-fresh`, { method: 'POST' });
+  await expect(card(page, /Grokfast/)).toHaveCount(0);
+  await expect(button).toHaveCount(0);
 });

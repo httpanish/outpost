@@ -24,6 +24,8 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
   const [atBottom, setAtBottom] = useState(true);
   const [problem, setProblem] = useState('');
 
+  useEffect(() => store.reopen(bot.id), [store, bot.id]);
+
   // Keep the view still when older messages appear above it.
   const firstId = messages[0]?.id;
   const previous = useRef({ firstId, height: 0 });

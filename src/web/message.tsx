@@ -2,13 +2,14 @@ import { Fragment, memo, useState } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath, { type Options as MathOptions } from 'remark-math';
-import { messageText, paperId, RETRY_PART, type Bot, type ErrorCode, type Message, type PaperCard, type Part } from '../shared/types.ts';
+import { authorList, messageText, paperId, RETRY_PART, type Bot, type ErrorCode, type Message, type PaperCard, type Part } from '../shared/types.ts';
 import { Character } from './character.tsx';
 import { Equation } from './equation.tsx';
 import { errorText } from './format.ts';
 import { navigate } from './route.ts';
 import { Spinner, Steps, type Step } from './steps.tsx';
-import { store } from './store.ts';
+import { isWarning, StatusBadge } from './status-badge.tsx';
+import { store, usePaperStatus } from './store.ts';
 
 // Single dollar signs stay as text, because they are usually prices.
 const MATH: MathOptions = { singleDollarTextMath: false };
@@ -53,14 +54,21 @@ export const UserMessage = memo(({ message }: { message: Message }) => {
 
 function Paper({ paper }: { paper: PaperCard }) {
   const { title, authors } = paper;
+  const status = usePaperStatus(paper.arxivId);
   return (
     <article className="paper" aria-label={title}>
       <header>
-        <span className="hint">Paper</span>
+        <span className="paper-kind"><span className="hint">Paper</span>{status && <StatusBadge notice={status.notice} />}</span>
         <a href={`https://arxiv.org/abs/${paperId(paper)}`} target="_blank" rel="noopener noreferrer">arXiv {paperId(paper)} ↗</a>
       </header>
       <h3>{title}</h3>
-      <p className="hint">{authors.slice(0, 3).join(', ')}{authors.length > 3 && ` and ${authors.length - 3} more`}</p>
+      <p className="hint">{authorList(authors)}</p>
+      {status && isWarning(status.notice) && (
+        <p className="hint">
+          This may refer to the published version. Check the details before relying on it.{' '}
+          {status.detailsUrl && <a href={status.detailsUrl} target="_blank" rel="noopener noreferrer">Details</a>}
+        </p>
+      )}
       {paper.abstractOnly && <p className="hint">Only the abstract can be read. arXiv has no readable web version.</p>}
     </article>
   );

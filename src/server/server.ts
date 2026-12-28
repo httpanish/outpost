@@ -9,6 +9,7 @@ import { Arxiv } from './arxiv.ts';
 import { Chats } from './chats.ts';
 import { Database } from './db.ts';
 import { EventHub } from './events.ts';
+import { OpenAlex } from './openalex.ts';
 import { CONTENT_POLICY, refusal, SECURITY_HEADERS } from './security.ts';
 import { SCOUT } from './scout.ts';
 import { StaticFiles } from './static.ts';
@@ -22,12 +23,13 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
-export async function startServer({ port, dataFolder, createEngine, arxiv = new Arxiv(), log = console.error, dev }: {
+export async function startServer({ port, dataFolder, createEngine, arxiv = new Arxiv(), openAlex = new OpenAlex(), log = console.error, dev }: {
   /** 0 picks a free port. */
   port: number;
   dataFolder: string;
   createEngine: (library: Library) => Engine;
   arxiv?: Arxiv;
+  openAlex?: OpenAlex;
   log?: (message: string) => void;
   /** Serves the screen with live reload instead of the built files. */
   dev?: (server: Server) => Promise<{ handle: Handler; close(): Promise<void> }>;
@@ -56,9 +58,10 @@ export async function startServer({ port, dataFolder, createEngine, arxiv = new 
     const engine = createEngine({
       papers: (chatId) => db.papersIn(chatId),
       add: (chatId, paper) => chats.addFoundPaper(chatId, paper),
+      search: (chatId, query) => chats.searchForBot(chatId, query),
     });
     const events = new EventHub();
-    const chats = new Chats(db, engine, arxiv, (event) => events.send(event), log);
+    const chats = new Chats(db, engine, arxiv, openAlex, (event) => events.send(event), log);
     const files = new StaticFiles(join(PROJECT, 'dist'), join(PROJECT, 'assets/placeholder'));
     const app = createApp({ chats, engine, events, files, dataFolder, log });
     const appHandler = getRequestListener(app.fetch) as Handler;

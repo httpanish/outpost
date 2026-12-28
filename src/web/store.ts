@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { Bot, BotFields, Model, ServerEvent, Shape, Status } from '../shared/types.ts';
+import type { Bot, BotFields, ChatPage, FoundPaper, Model, PaperStatus, ServerEvent, Shape, Status } from '../shared/types.ts';
 import { api } from './api.ts';
 import { ChatFeed } from './chat-feed.ts';
 import { setupProblem } from './format.ts';
@@ -22,6 +22,8 @@ class Store {
   /** Papers that could not be added after their form was closed, by bot. */
   paperProblems = new Map<string, string>();
 
+  /** By arXiv number, so every card for a paper agrees. */
+  private statuses = new Map<string, PaperStatus>();
   private feeds = new Map<string, ChatFeed>();
   private listeners = new Set<() => void>();
   private version = 0;
@@ -57,11 +59,21 @@ class Store {
   feed(botId: string): ChatFeed {
     let feed = this.feeds.get(botId);
     if (!feed) {
-      feed = new ChatFeed(botId, (query) => api('GET', `/bots/${botId}/messages${query}`), this.changed);
+      feed = new ChatFeed(botId, async (query) => {
+        const page = await api<ChatPage>('GET', `/bots/${botId}/messages${query}`);
+        page.statuses.forEach(this.putStatus);
+        return page;
+      }, this.changed);
       this.feeds.set(botId, feed);
       void feed.load();
     }
     return feed;
+  }
+
+  /** Loading a chat again also makes the server check its papers, if they are due. */
+  reopen(botId: string): void {
+    const feed = this.feed(botId);
+    if (feed.state !== 'loading') void feed.load();
   }
 
   async loadStatus(refresh = false): Promise<void> {
@@ -93,6 +105,8 @@ class Store {
   startFresh = (id: string) => api<void>('POST', `/bots/${id}/start-fresh`);
   retry = (id: string, messageId: string) => api<void>('POST', `/bots/${id}/messages/${messageId}/retry`);
   addPaper = (id: string, link: string) => api<void>('POST', `/bots/${id}/papers`, { link });
+  searchPapers = (id: string, query: string, signal: AbortSignal) =>
+    api<FoundPaper[]>('GET', `/bots/${id}/papers/search?query=${encodeURIComponent(query)}`, undefined, signal);
 
   setPaperProblem(botId: string, problem: string | null): void {
     if (problem) this.paperProblems.set(botId, problem);
@@ -151,6 +165,9 @@ class Store {
     } else if (event.type === 'bot-deleted') {
       this.botEvents++;
       this.dropBot(event.botId);
+    } else if (event.type === 'paper-status') {
+      this.putStatus(event.status);
+      this.changed();
     } else {
       this.feeds.get(event.botId)?.handle(event);
       if (event.type === 'message' && event.message.sender === 'bot') this.recheckSetup(event.message.error?.code, event.message.status);
@@ -163,6 +180,14 @@ class Store {
       void this.loadStatus(true);
     }
   }
+
+  statusOf = (arxivId: string) => this.statuses.get(arxivId);
+
+  /** A page can arrive after a newer event. */
+  private putStatus = (status: PaperStatus) => {
+    const known = this.statuses.get(status.arxivId);
+    if (!known || known.checkedAt <= status.checkedAt) this.statuses.set(status.arxivId, status);
+  };
 
   private putBot(bot: Bot): void {
     const others = (this.bots ?? []).filter((other) => other.id !== bot.id);
@@ -180,6 +205,11 @@ class Store {
 }
 
 export const store = new Store();
+
+/** Draws again only when this paper's status changes. */
+export function usePaperStatus(arxivId: string): PaperStatus | undefined {
+  return useSyncExternalStore(store.subscribe, () => store.statusOf(arxivId));
+}
 
 export function useStore(): Store {
   useSyncExternalStore(store.subscribe, store.snapshot);

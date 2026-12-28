@@ -1,7 +1,7 @@
 // The only file that knows about SQLite. Node still marks its SQLite module experimental.
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { Bot, BotFields, Message, MessagePage, Paper, Part } from '../shared/types.ts';
+import type { Bot, BotFields, Message, MessagePage, Paper, PaperStatus, Part } from '../shared/types.ts';
 import { messageText } from '../shared/types.ts';
 
 /** Each entry moves the database forward one version. Never edit one that has shipped. */
@@ -57,6 +57,14 @@ const MIGRATIONS = [
     PRIMARY KEY (conversation_id, paper_id)
   );
   `,
+  `
+  CREATE TABLE paper_statuses (
+    arxiv_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('retracted', 'withdrawn', 'retraction_notice', 'none', 'unknown')),
+    details_url TEXT,
+    checked_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 export interface Conversation {
@@ -65,6 +73,9 @@ export interface Conversation {
 }
 export type StoredBot = Omit<Bot, 'replying'>;
 type Row = Record<string, unknown>;
+
+const PAPERS = `SELECT papers.*, paper_statuses.status AS notice
+  FROM papers LEFT JOIN paper_statuses ON paper_statuses.arxiv_id = papers.arxiv_id`;
 
 export class Database {
   /** True the first time a data folder is used. */
@@ -115,6 +126,7 @@ export class Database {
     this.transaction(() => {
       this.run('DELETE FROM bots WHERE id = ?', id);
       this.run('DELETE FROM papers WHERE id NOT IN (SELECT paper_id FROM conversation_papers)');
+      this.run('DELETE FROM paper_statuses WHERE arxiv_id NOT IN (SELECT arxiv_id FROM papers)');
     });
   }
 
@@ -209,7 +221,7 @@ export class Database {
   // Papers
 
   findPaper(arxivId: string, version: number): Paper | null {
-    const row = this.get('SELECT * FROM papers WHERE arxiv_id = ? AND version = ?', arxivId, version);
+    const row = this.get(`${PAPERS} WHERE papers.arxiv_id = ? AND version = ?`, arxivId, version);
     return row ? toPaper(row) : null;
   }
 
@@ -233,10 +245,37 @@ export class Database {
 
   papersIn(conversationId: string): Paper[] {
     return this.all(
-      `SELECT papers.* FROM papers JOIN conversation_papers ON paper_id = papers.id
+      `${PAPERS} JOIN conversation_papers ON paper_id = papers.id
        WHERE conversation_id = ? ORDER BY added_at, conversation_papers.rowid`,
       conversationId,
     ).map(toPaper);
+  }
+
+  arxivIdsIn(conversationId: string): string[] {
+    return this.all(
+      'SELECT DISTINCT arxiv_id FROM papers JOIN conversation_papers ON paper_id = papers.id WHERE conversation_id = ?',
+      conversationId,
+    ).map((row) => row.arxiv_id as string);
+  }
+
+  findStatus(arxivId: string): PaperStatus | null {
+    const row = this.get('SELECT * FROM paper_statuses WHERE arxiv_id = ?', arxivId);
+    return row ? {
+      arxivId,
+      notice: row.status as PaperStatus['notice'],
+      detailsUrl: row.details_url as string | null,
+      checkedAt: row.checked_at as number,
+    } : null;
+  }
+
+  /** Returns false, saving nothing, if no version of the paper is saved. */
+  saveStatus({ arxivId, notice, detailsUrl, checkedAt }: PaperStatus): boolean {
+    if (!this.get('SELECT 1 FROM papers WHERE arxiv_id = ?', arxivId)) return false;
+    this.run(
+      'INSERT OR REPLACE INTO paper_statuses (arxiv_id, status, details_url, checked_at) VALUES (?, ?, ?, ?)',
+      arxivId, notice, detailsUrl, checkedAt,
+    );
+    return true;
   }
 
   /** Replies still marked as streaming were cut off when Outpost last closed. */
@@ -342,6 +381,7 @@ function toPaper(row: Row): Paper {
     abstract: row.abstract as string,
     sections,
     abstractOnly: sections.length === 0,
+    ...(row.notice ? { notice: row.notice as Paper['notice'] } : {}),
   };
 }
 
