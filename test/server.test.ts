@@ -325,6 +325,55 @@ describe('papers', () => {
     expect((await app.send(id, [1, 2, 3, 4, 5, 6].map((n) => `https://arxiv.org/abs/2405.0000${n}`).join(' '))).status).toBe(400);
   });
 
+  it('lets a bot add papers it found, during its reply', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, 'Find the Grokfast paper');
+    const { chatId } = app.engine.turns[0]!;
+    expect(await app.library.add(chatId, 'arXiv:2405.20233')).toMatchObject({ title: 'Grokfast: Accelerated Grokking' });
+    expect(app.library.papers(chatId)).toHaveLength(1);
+    const requests = app.arxiv.requests.length;
+    expect(await app.library.add(chatId, `${LINK}v2`)).toMatchObject({ version: 2 }); // Already in the chat.
+    expect(app.arxiv.requests).toHaveLength(requests);
+    app.engine.finish();
+    expect((await app.settled(id)).parts).toMatchObject([{ type: 'text' }, { type: 'paper', paper: { arxivId: '2405.20233' } }]);
+    await expect(app.library.add(chatId, '1412.6980')).rejects.toThrow('no longer replying');
+  });
+
+  it('limits what a bot can add, and explains failures to it', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, 'Find papers');
+    const { chatId } = app.engine.turns[0]!;
+    await expect(app.library.add(chatId, 'https://example.com/2405.20233')).rejects.toThrow("isn't an arXiv number");
+    expect(app.arxiv.requests).toEqual([]);
+    await expect(app.library.add(chatId, '2405.99999')).rejects.toThrow('arXiv has no paper');
+    await app.library.add(chatId, '1412.6980');
+    app.arxiv.offline = true;
+    await expect(app.library.add(chatId, '2405.20233')).rejects.toThrow("can't get papers");
+    app.arxiv.offline = false;
+    await expect(app.library.add(chatId, '2405.20233')).rejects.toThrow('up to 3');
+    app.engine.finish();
+    await app.settled(id);
+    await app.send(id, 'More');
+    await app.library.add(chatId, '2405.20233');
+    expect(app.library.papers(chatId)).toHaveLength(2);
+  });
+
+  it('saves nothing a bot was adding when it is stopped', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    app.arxiv.hold = new Promise(() => {});
+    await app.send(id, 'Find it');
+    const { chatId } = app.engine.turns[0]!;
+    const adding = app.library.add(chatId, '2405.20233').catch((error: Error) => error);
+    await vi.waitFor(() => expect(app.arxiv.requests).toHaveLength(1));
+    await app.call('POST', `/bots/${id}/stop`);
+    expect(await adding).toBeInstanceOf(Error);
+    expect((await app.settled(id)).status).toBe('stopped');
+    expect(app.library.papers(chatId)).toEqual([]);
+  });
+
   it('counts only new papers towards the limit', async () => {
     const app = await boot();
     const { id } = await scout(app);
@@ -476,6 +525,17 @@ describe('retry', () => {
     await retry(app, id, failed.id);
     await vi.waitFor(() => expect(app.engine.turns).toHaveLength(1));
     expect((await app.messages(id)).messages[0]!.parts).toHaveLength(2);
+  });
+
+  it('keeps cards for papers the bot added', async () => {
+    const app = await boot();
+    const { id } = await scout(app);
+    await app.send(id, 'Find it');
+    await app.library.add(app.engine.turns[0]!.chatId, '2405.20233');
+    app.engine.say('Half');
+    app.engine.finish(-1, { outcome: 'failed', error: { code: 'unknown', message: 'x' } });
+    const failed = await app.settled(id);
+    expect((await retry(app, id, failed.id)).body).toMatchObject({ parts: [{ type: 'paper' }] });
   });
 
   it('refuses finished, older or busy replies', async () => {
