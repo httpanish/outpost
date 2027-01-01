@@ -18,13 +18,20 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
   const feed = store.feed(bot.id);
   const { messages } = feed;
   const scroller = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
+  // Coming back from the reader returns to the same place.
+  const [saved] = useState(() => store.chatPlaces.get(bot.id));
+  const following = useRef(saved?.following ?? true);
   const lastTop = useRef(0);
   const loadingOlder = useRef(false);
   const [atBottom, setAtBottom] = useState(true);
   const [problem, setProblem] = useState('');
 
   useEffect(() => store.reopen(bot.id), [store, bot.id]);
+  useLayoutEffect(() => {
+    const box = scroller.current!;
+    if (saved && !saved.following) box.scrollTop = saved.top;
+    return () => void store.chatPlaces.set(bot.id, { top: box.scrollTop, following: following.current });
+  }, [store, bot.id, saved]);
 
   // Keep the view still when older messages appear above it.
   const firstId = messages[0]?.id;
@@ -104,7 +111,7 @@ export function Chat({ bot, onSettings }: { bot: Bot; onSettings: () => void }) 
         <ol className="messages">
           {messages.map((message) =>
             message.sender === 'user' ? (
-              <UserMessage key={message.id} message={message} />
+              <UserMessage key={message.id} message={message} botId={bot.id} />
             ) : (
               <BotMessage key={message.id} message={message} botId={bot.id} canRetry={message.id === lastReply} onToggleSteps={stepsToggled} name={bot.name} shape={bot.shape} colour={bot.colour} />
             ),

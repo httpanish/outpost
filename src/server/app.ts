@@ -2,9 +2,12 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import type { Engine } from '../engine/index.ts';
+import { NOTE_LIMITS } from '../shared/reader.ts';
 import { COLOURS, LIMITS, SHAPES, type Status } from '../shared/types.ts';
 import { RequestError, type Chats } from './chats.ts';
+import { FIGURE_POLICY, PDF_POLICY } from './security.ts';
 import type { EventHub } from './events.ts';
+import type { Reader } from './reader.ts';
 import type { StaticFiles } from './static.ts';
 
 const botFields = z.strictObject({
@@ -22,9 +25,14 @@ const newMessage = z.strictObject({
 
 const paperSearch = z.string().trim().min(1, 'Write some words to search for.').max(200, 'Use up to 200 characters.');
 const newPaper = z.strictObject({ link: z.string().trim().max(500) });
+const noteText = z.string().trim().max(NOTE_LIMITS.text, `Use up to ${NOTE_LIMITS.text} characters.`);
+const offset = z.number().int().nonnegative();
+const newNote = z.strictObject({ passage: offset, start: offset, end: offset, text: noteText });
+const changedNote = z.strictObject({ text: noteText });
 
-export function createApp({ chats, engine, events, files, dataFolder, log }: {
+export function createApp({ chats, reader, engine, events, files, dataFolder, log }: {
   chats: Chats;
+  reader: Reader;
   engine: Engine;
   events: EventHub;
   files: StaticFiles;
@@ -109,6 +117,42 @@ export function createApp({ chats, engine, events, files, dataFolder, log }: {
   api.post('/bots/:id/start-fresh', async (c) => {
     await chats.startFresh(c.req.param('id'));
     return c.body(null, 204);
+  });
+
+  // A paper is named by its arXiv number and version, such as 2405.20233v2. Older numbers hold an encoded slash.
+  api.get('/papers', (c) => c.json(reader.saved()));
+  api.get('/papers/:paper/reader', async (c) => c.json(await reader.page(c.req.param('paper'))));
+  api.get('/papers/:paper/notes', async (c) => c.json(await reader.notes(c.req.param('paper'))));
+  api.post('/papers/:paper/notes', async (c) => c.json(await reader.addNote(c.req.param('paper'), await body(c, newNote)), 201));
+  api.patch('/notes/:id', async (c) => c.json(reader.updateNote(c.req.param('id'), (await body(c, changedNote)).text)));
+  api.delete('/notes/:id', (c) => {
+    reader.deleteNote(c.req.param('id'));
+    return c.body(null, 204);
+  });
+  api.post('/papers/:paper/pdf', async (c) => {
+    await reader.preparePdf(c.req.param('paper'));
+    return c.body(null, 204);
+  });
+  api.get('/papers/:paper/pdf', async (c) => {
+    const paper = c.req.param('paper');
+    const bytes = await reader.pdf(paper);
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${paper.replace('/', '_')}.pdf"`,
+        // The browser's PDF viewer runs its own scripts, so the page's policy would stop it.
+        'content-security-policy': PDF_POLICY,
+        'cache-control': 'no-store',
+      },
+    });
+  });
+  api.get('/papers/:paper/figures/:index', async (c) => {
+    const index = z.coerce.number().int().nonnegative().safeParse(c.req.param('index'));
+    if (!index.success) throw new RequestError(404, 'not_found', 'That figure is not available.');
+    const { bytes, type } = await reader.figure(c.req.param('paper'), index.data);
+    return new Response(new Uint8Array(bytes), {
+      headers: { 'content-type': type, 'content-security-policy': FIGURE_POLICY, 'cache-control': 'private, max-age=86400' },
+    });
   });
 
   app.route('/api', api);

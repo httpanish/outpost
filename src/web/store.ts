@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react';
 import type { Bot, BotFields, ChatPage, FoundPaper, Model, PaperStatus, ServerEvent, Shape, Status } from '../shared/types.ts';
 import { api } from './api.ts';
 import { ChatFeed } from './chat-feed.ts';
+import type { SavedPaper } from '../shared/reader.ts';
+import { ReaderFeed } from './reader-data.ts';
 import { setupProblem } from './format.ts';
 
 export interface Draft {
@@ -19,16 +21,24 @@ class Store {
   models: Model[] = [];
   images: Shape[] = [];
   drafts = new Map<string, Draft>();
+  /** Where each chat was scrolled to when it was last left, by bot. */
+  chatPlaces = new Map<string, { top: number; following: boolean }>();
   /** Papers that could not be added after their form was closed, by bot. */
   paperProblems = new Map<string, string>();
+  /** The Papers page's list. Null until that page is first opened. */
+  savedPapers: SavedPaper[] | null = null;
+  savedPapersFailed = false;
 
   /** By arXiv number, so every card for a paper agrees. */
   private statuses = new Map<string, PaperStatus>();
   private feeds = new Map<string, ChatFeed>();
+  /** By paper version, as `paperId` writes it. */
+  private readers = new Map<string, ReaderFeed>();
   private listeners = new Set<() => void>();
   private version = 0;
   private frame = 0;
   private botEvents = 0;
+  private papersAsked = 0;
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -70,10 +80,44 @@ class Store {
     return feed;
   }
 
+  reader(paper: string): ReaderFeed {
+    let reader = this.readers.get(paper);
+    if (!reader) {
+      reader = new ReaderFeed(paper, this.changed);
+      this.readers.set(paper, reader);
+      void reader.load();
+    }
+    return reader;
+  }
+
+  /** Puts a quote from the reader in a chat's message box, below any draft. Sends nothing. */
+  quoteInChat(botId: string, quote: string): void {
+    const draft = this.drafts.get(botId)?.text.trimEnd();
+    this.setDraft(botId, `${draft ? `${draft}\n\n` : ''}${quote}\n\n`);
+  }
+
   /** Loading a chat again also makes the server check its papers, if they are due. */
   reopen(botId: string): void {
     const feed = this.feed(botId);
     if (feed.state !== 'loading') void feed.load();
+  }
+
+  /** Loads the Papers page's list. Later events keep it current once it has been opened. */
+  async loadPapers(): Promise<void> {
+    const asked = ++this.papersAsked;
+    try {
+      const papers = await api<SavedPaper[]>('GET', '/papers');
+      if (asked !== this.papersAsked) return;
+      [this.savedPapers, this.savedPapersFailed] = [papers, false];
+    } catch {
+      if (asked !== this.papersAsked) return;
+      this.savedPapersFailed = true;
+    }
+    this.changed();
+  }
+
+  private reloadPapers(): void {
+    if (this.savedPapers !== null || this.savedPapersFailed) void this.loadPapers();
   }
 
   async loadStatus(refresh = false): Promise<void> {
@@ -137,6 +181,8 @@ class Store {
       // Anything could have changed while disconnected.
       void this.loadBots();
       for (const feed of this.feeds.values()) void feed.load();
+      for (const reader of this.readers.values()) void reader.loadNotes();
+      this.reloadPapers();
     };
     events.onmessage = (message) => this.handle(JSON.parse(message.data) as ServerEvent);
     events.onerror = () => {
@@ -161,13 +207,21 @@ class Store {
   private handle(event: ServerEvent): void {
     if (event.type === 'bot') {
       this.botEvents++;
+      const renamed = this.bots?.find((bot) => bot.id === event.bot.id)?.name !== event.bot.name;
       this.putBot(event.bot);
+      if (renamed) this.reloadPapers();
     } else if (event.type === 'bot-deleted') {
       this.botEvents++;
       this.dropBot(event.botId);
+      this.reloadPapers();
     } else if (event.type === 'paper-status') {
       this.putStatus(event.status);
       this.changed();
+    } else if (event.type === 'notes') {
+      for (const reader of this.readers.values()) if (reader.arxivId === event.arxivId) void reader.loadNotes();
+      this.reloadPapers();
+    } else if (event.type === 'paper-figure') {
+      this.readers.get(event.paper)?.setFigure(event.index, event.state);
     } else {
       this.feeds.get(event.botId)?.handle(event);
       if (event.type === 'message' && event.message.sender === 'bot') this.recheckSetup(event.message.error?.code, event.message.status);

@@ -6,7 +6,7 @@ import { authorList, messageText, paperId, RETRY_PART, type Bot, type ErrorCode,
 import { Character } from './character.tsx';
 import { Equation } from './equation.tsx';
 import { errorText } from './format.ts';
-import { navigate } from './route.ts';
+import { navigate, readerPath } from './route.ts';
 import { Spinner, Steps, type Step } from './steps.tsx';
 import { isWarning, StatusBadge } from './status-badge.tsx';
 import { store, usePaperStatus } from './store.ts';
@@ -31,7 +31,7 @@ const COMPONENTS: Components = {
   table: ({ children }) => <div className="table"><table>{children}</table></div>,
 };
 
-const Text = memo(({ text }: { text: string }) => (
+export const Text = memo(({ text }: { text: string }) => (
   <Markdown remarkPlugins={REMARK} components={COMPONENTS}>{text}</Markdown>
 ));
 
@@ -42,17 +42,17 @@ const NOTES: Partial<Record<Message['status'], string>> = {
 };
 const FIXED_IN_SETTINGS: ErrorCode[] = ['not_installed', 'signed_out'];
 
-export const UserMessage = memo(({ message }: { message: Message }) => {
+export const UserMessage = memo(({ message, botId }: { message: Message; botId: string }) => {
   const text = messageText(message.parts);
   return (
     <li className="from-user">
       {text && <div className="bubble">{text}</div>}
-      {message.parts.map((part) => part.type === 'paper' && <Paper key={part.id} paper={part.paper} />)}
+      {message.parts.map((part) => part.type === 'paper' && <Paper key={part.id} paper={part.paper} botId={botId} />)}
     </li>
   );
 });
 
-function Paper({ paper }: { paper: PaperCard }) {
+function Paper({ paper, botId }: { paper: PaperCard; botId: string }) {
   const { title, authors } = paper;
   const status = usePaperStatus(paper.arxivId);
   return (
@@ -70,6 +70,9 @@ function Paper({ paper }: { paper: PaperCard }) {
         </p>
       )}
       {paper.abstractOnly && <p className="hint">Only the abstract can be read. arXiv has no readable web version.</p>}
+      <p className="paper-actions">
+        <button type="button" onClick={() => navigate(readerPath(botId, paperId(paper)))}>Read</button>
+      </p>
     </article>
   );
 }
@@ -130,7 +133,7 @@ export const BotMessage = memo(({ message, botId, name, shape, colour, canRetry,
                   onToggle={onToggleSteps}
                 />
               )}
-              {block.papers.map((part) => <Paper key={part.id} paper={part.paper} />)}
+              {block.papers.map((part) => <Paper key={part.id} paper={part.paper} botId={botId} />)}
             </Fragment>
           ),
         )}

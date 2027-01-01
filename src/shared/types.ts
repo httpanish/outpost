@@ -77,6 +77,12 @@ export const authorList = (authors: string[]) =>
 
 export const paperId = ({ arxivId, version }: Pick<Paper, 'arxivId' | 'version'>) => `${arxivId}v${version}`;
 
+/** Reads what `paperId` wrote, or null. */
+export function readPaperId(text: string): Pick<Paper, 'arxivId' | 'version'> | null {
+  const found = new RegExp(String.raw`^(${ARXIV_NUMBER})v([1-9]\d{0,3})$`).exec(text);
+  return found ? { arxivId: found[1]!, version: Number(found[2]) } : null;
+}
+
 export type ErrorCode =
   | 'not_installed'
   | 'signed_out'
@@ -166,6 +172,10 @@ export interface ChatPage extends MessagePage {
 
 export type ServerEvent =
   | { type: 'paper-status'; status: PaperStatus }
+  /** A paper's notes changed, in any version. */
+  | { type: 'notes'; arxivId: string }
+  /** `paper` is the version, as `paperId` writes it. */
+  | { type: 'paper-figure'; paper: string; index: number; state: 'ready' | 'missing' }
   | { type: 'bot'; bot: Bot }
   | { type: 'bot-deleted'; botId: string }
   | { type: 'chat-reset'; botId: string }

@@ -1,6 +1,7 @@
 // The only file that knows about SQLite. Node still marks its SQLite module experimental.
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import type { Note, Passage, SavedPaper } from '../shared/reader.ts';
 import type { Bot, BotFields, Message, MessagePage, Paper, PaperStatus, Part } from '../shared/types.ts';
 import { messageText } from '../shared/types.ts';
 
@@ -65,6 +66,24 @@ const MIGRATIONS = [
     checked_at INTEGER NOT NULL
   );
   `,
+  `
+  ALTER TABLE papers ADD COLUMN passages TEXT;
+  ALTER TABLE papers ADD COLUMN figures TEXT;
+  CREATE TABLE notes (
+    id TEXT PRIMARY KEY,
+    arxiv_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    passage_id TEXT,
+    section_title TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    quote_before TEXT NOT NULL,
+    quote_after TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX notes_by_paper ON notes(arxiv_id, created_at);
+  `,
 ];
 
 export interface Conversation {
@@ -72,6 +91,10 @@ export interface Conversation {
   sessionId: string | null;
 }
 export type StoredBot = Omit<Bot, 'replying'>;
+/** A paper as it arrives from arXiv. Papers saved before the reader have no passages yet. */
+export type NewPaper = Omit<Paper, 'abstractOnly'> & Partial<ReaderText>;
+export interface ReaderText { passages: Passage[]; figures: string[] }
+export interface PaperVersion { arxivId: string; version: number }
 type Row = Record<string, unknown>;
 
 const PAPERS = `SELECT papers.*, paper_statuses.status AS notice
@@ -122,11 +145,16 @@ export class Database {
     );
   }
 
-  deleteBot(id: string): void {
-    this.transaction(() => {
+  /** Returns the papers it removed. Papers no other chat uses go too, unless a note was written on them. */
+  deleteBot(id: string): PaperVersion[] {
+    return this.transaction(() => {
       this.run('DELETE FROM bots WHERE id = ?', id);
-      this.run('DELETE FROM papers WHERE id NOT IN (SELECT paper_id FROM conversation_papers)');
+      const unused = `FROM papers WHERE id NOT IN (SELECT paper_id FROM conversation_papers)
+        AND NOT EXISTS (SELECT 1 FROM notes WHERE notes.arxiv_id = papers.arxiv_id AND notes.version = papers.version)`;
+      const removed = this.all(`SELECT arxiv_id, version ${unused}`).map(toVersion);
+      this.run(`DELETE ${unused}`);
       this.run('DELETE FROM paper_statuses WHERE arxiv_id NOT IN (SELECT arxiv_id FROM papers)');
+      return removed;
     });
   }
 
@@ -226,13 +254,14 @@ export class Database {
   }
 
   /** Saves a paper with the chat it is for, so none is left without one. Keeps a copy that is already saved. */
-  addPaperTo(conversationId: string, paper: Omit<Paper, 'abstractOnly'>): Paper {
+  addPaperTo(conversationId: string, paper: NewPaper): Paper {
     return this.transaction(() => {
       this.run(
-        `INSERT OR IGNORE INTO papers (id, arxiv_id, version, title, authors, abstract, sections, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO papers (id, arxiv_id, version, title, authors, abstract, sections, passages, figures, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         randomUUID(), paper.arxivId, paper.version, paper.title, JSON.stringify(paper.authors), paper.abstract,
-        JSON.stringify(paper.sections), Date.now(),
+        JSON.stringify(paper.sections), paper.passages ? JSON.stringify(paper.passages) : null,
+        paper.figures ? JSON.stringify(paper.figures) : null, Date.now(),
       );
       this.run(
         `INSERT OR IGNORE INTO conversation_papers (conversation_id, paper_id, added_at)
@@ -241,6 +270,86 @@ export class Database {
       );
       return this.findPaper(paper.arxivId, paper.version)!;
     });
+  }
+
+  /** Null passages for a paper saved before the reader. Null altogether if the paper isn't saved. */
+  readerText(arxivId: string, version: number): { passages: Passage[] | null; figures: string[] } | null {
+    const row = this.get('SELECT passages, figures FROM papers WHERE arxiv_id = ? AND version = ?', arxivId, version);
+    if (!row) return null;
+    return {
+      passages: row.passages === null ? null : JSON.parse(row.passages as string),
+      figures: row.figures === null ? [] : JSON.parse(row.figures as string),
+    };
+  }
+
+  /** Returns false, saving nothing, if the paper was deleted meanwhile. */
+  saveReaderText({ arxivId, version }: PaperVersion, text: ReaderText): boolean {
+    if (!this.findPaper(arxivId, version)) return false;
+    this.run('UPDATE papers SET passages = ?, figures = ? WHERE arxiv_id = ? AND version = ?',
+      JSON.stringify(text.passages), JSON.stringify(text.figures), arxivId, version);
+    return true;
+  }
+
+  savedVersions(arxivId: string): number[] {
+    return this.all('SELECT version FROM papers WHERE arxiv_id = ? ORDER BY version', arxivId).map((row) => row.version as number);
+  }
+
+  /** One row per arXiv number, at its newest saved version. Noted papers first, latest noted first, then latest added. */
+  savedPapers(): SavedPaper[] {
+    const rows = this.all(`
+      SELECT arxiv_id, version, title, authors,
+        (SELECT COUNT(*) FROM notes WHERE notes.arxiv_id = papers.arxiv_id) AS notes,
+        (SELECT MAX(rowid) FROM notes WHERE notes.arxiv_id = papers.arxiv_id) AS noted,
+        (SELECT MAX(conversation_papers.rowid) FROM conversation_papers JOIN papers AS saved ON saved.id = paper_id
+          WHERE saved.arxiv_id = papers.arxiv_id) AS added
+      FROM papers
+      WHERE version = (SELECT MAX(version) FROM papers AS saved WHERE saved.arxiv_id = papers.arxiv_id)
+      ORDER BY noted IS NULL, noted DESC, added DESC`);
+    return rows.map((row) => ({
+      arxivId: row.arxiv_id as string,
+      version: row.version as number,
+      title: row.title as string,
+      authors: JSON.parse(row.authors as string),
+      notes: row.notes as number,
+      bots: this.all(`
+        SELECT DISTINCT bots.id, bots.name, bots.created_at, bots.rowid FROM bots
+        JOIN conversations ON bot_id = bots.id AND state = 'active'
+        JOIN conversation_papers ON conversation_id = conversations.id
+        JOIN papers ON papers.id = paper_id
+        WHERE arxiv_id = ? ORDER BY bots.created_at, bots.rowid`, row.arxiv_id as string,
+      ).map((bot) => ({ id: bot.id as string, name: bot.name as string })),
+    }));
+  }
+
+  // Notes
+
+  notesOn(arxivId: string): Note[] {
+    return this.all('SELECT * FROM notes WHERE arxiv_id = ? ORDER BY created_at, rowid', arxivId).map(toNote);
+  }
+
+  getNote(id: string): Note | null {
+    const row = this.get('SELECT * FROM notes WHERE id = ?', id);
+    return row ? toNote(row) : null;
+  }
+
+  addNote(note: Omit<Note, 'id' | 'createdAt' | 'updatedAt'>): Note {
+    const id = randomUUID();
+    const now = Date.now();
+    this.run(
+      `INSERT INTO notes (id, arxiv_id, version, passage_id, section_title, quote, quote_before, quote_after, text, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, note.arxivId, note.version, note.passageId, note.sectionTitle, note.quote, note.before, note.after, note.text, now, now,
+    );
+    return this.getNote(id)!;
+  }
+
+  updateNote(id: string, text: string): Note | null {
+    this.run('UPDATE notes SET text = ?, updated_at = ? WHERE id = ?', text, Date.now(), id);
+    return this.getNote(id);
+  }
+
+  deleteNote(id: string): void {
+    this.run('DELETE FROM notes WHERE id = ?', id);
   }
 
   papersIn(conversationId: string): Paper[] {
@@ -369,6 +478,26 @@ function toConversation(row: Row): Conversation {
 function previewText(parts: Part[]): string {
   const added = parts.flatMap((part) => (part.type === 'paper' ? [part.paper.title] : []));
   return messageText(parts) || (added.length ? `Added ${added.join(', ')}` : '');
+}
+
+function toVersion(row: Row): PaperVersion {
+  return { arxivId: row.arxiv_id as string, version: row.version as number };
+}
+
+function toNote(row: Row): Note {
+  return {
+    id: row.id as string,
+    arxivId: row.arxiv_id as string,
+    version: row.version as number,
+    passageId: row.passage_id as string | null,
+    sectionTitle: row.section_title as string,
+    quote: row.quote as string,
+    before: row.quote_before as string,
+    after: row.quote_after as string,
+    text: row.text as string,
+    createdAt: row.created_at as number,
+    updatedAt: row.updated_at as number,
+  };
 }
 
 function toPaper(row: Row): Paper {

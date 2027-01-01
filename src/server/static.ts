@@ -29,7 +29,8 @@ export class StaticFiles {
     if (path.startsWith('/assets/')) {
       return (await this.file(this.built, path, 'public, max-age=31536000, immutable')) ?? notFound();
     }
-    if (extname(path)) return (await this.file(this.built, path)) ?? notFound();
+    // Screen addresses can hold dots too, such as the reader's /papers/2405.20233v2.
+    if (extname(path) && !/^\/(bots|papers)\//.test(path)) return (await this.file(this.built, path)) ?? notFound();
     return (
       (await this.file(this.built, 'index.html')) ??
       new Response('The screen has not been built. Run `npm start`.', { status: 503 })

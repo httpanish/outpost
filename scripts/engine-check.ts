@@ -123,6 +123,7 @@ const checks: Record<string, () => Promise<void>> = {
       papers: (chatId) => (chatId === 'check' ? [paper] : []),
       add: async () => { throw new Error('Should not add a paper'); },
       search: async () => { throw new Error('Should not search'); },
+      notes: () => [],
     });
     const seen: string[] = [];
     const result = await run(engine, turn('How long did the kettle take to boil, and which section says so?'), (event) => {
@@ -155,6 +156,7 @@ const checks: Record<string, () => Promise<void>> = {
           year: 2024, citations: 61, abstract: 'We accelerate grokking.', notice: 'none',
         }];
       },
+      notes: () => [],
     });
     const result = await run(engine, turn('Find the arXiv paper "Grokfast: Accelerated Grokking by Amplifying Slow Gradients", read its Test Notes section, and tell me the secret window.'));
     expect(searches > 0, 'never used paper search');
