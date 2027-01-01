@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, type CSSProperties, type ReactNode } from 'react';
 import {
   CELL_GAP, LINE_GAP, NOTE_OFFSET, runsText, runText,
   type FigureState, type Passage, type Run, type Target, type Targets,
@@ -25,12 +25,13 @@ interface Drawing {
  */
 export function PassageView({ passage, index, marks, flash, targets, figures, figureUrl }: {
   passage: Passage;
-  index: number;
+  /** Null outside the paper's text, such as in a card. */
+  index: number | null;
   figures: FigureState[];
   figureUrl: (index: number) => string;
 } & Drawing) {
   const drawing = { marks, flash, targets };
-  const at = { 'data-passage': index, id: `passage-${index}` };
+  const at = index === null ? {} : { 'data-passage': index, id: `passage-${index}` };
   switch (passage.kind) {
     case 'heading': {
       const Heading = passage.depth <= 1 ? 'h2' : passage.depth === 2 ? 'h3' : 'h4';
@@ -39,7 +40,13 @@ export function PassageView({ passage, index, marks, flash, targets, figures, fi
     case 'paragraph':
       return <p {...at} className="passage">{runs(passage.runs, 0, drawing)}</p>;
     case 'equation':
-      return <div {...at} className="passage equation">{atom(`$$${passage.tex}$$`.length, 0, drawing, <Equation tex={passage.tex} display />)}</div>;
+      // The number has no `data-at`, so it is never part of a selection's text.
+      return (
+        <div {...at} className="passage equation">
+          {atom(`$$${passage.tex}$$`.length, 0, drawing, <Equation tex={passage.tex} display />)}
+          {passage.number && <span className="equation-number">{passage.number}</span>}
+        </div>
+      );
     case 'listing':
       return <pre {...at} className="passage">{piece(passage.code, 0, drawing)}</pre>;
     case 'table': {
@@ -75,7 +82,7 @@ export function PassageView({ passage, index, marks, flash, targets, figures, fi
     case 'figure': {
       const caption = runsText(passage.caption);
       return (
-        <figure {...at} className="passage">
+        <figure {...at} className="passage" style={{ '--pictures': passage.images.length } as CSSProperties}>
           {passage.images.map((image) => (
             <Figure key={image} state={figures[image] ?? 'missing'} url={figureUrl(image)} caption={caption} />
           ))}
@@ -96,9 +103,15 @@ function Figure({ state, url, caption }: { state: FigureState; url: string; capt
   );
 }
 
-/** Runs outside the paper's text, with no highlights and every mention as plain text. */
+/** Outside the paper's text there are no highlights, and every mention is plain text. */
+const PLAIN: Drawing = { marks: [], flash: null, targets: {} };
+
 export function Runs({ runs: list }: { runs: Run[] }) {
-  return <>{runs(list, 0, { marks: [], flash: null, targets: {} })}</>;
+  return <>{runs(list, 0, PLAIN)}</>;
+}
+
+export function PlainPassage(props: { passage: Passage; figures: FigureState[]; figureUrl: (index: number) => string }) {
+  return <PassageView {...props} {...PLAIN} index={null} />;
 }
 
 /** Neighbouring runs that lead to the same place are one mention, such as a name partly in italics. */

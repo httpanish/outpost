@@ -972,6 +972,52 @@ describe('reader', () => {
     expect((await page(await boot(app.dataFolder))).body.targets).toEqual(body.targets);
   });
 
+  it('finds what each mention leads to, whichever wrapper arXiv puts the ID on', async () => {
+    const { app, id } = await ready();
+    await add(app, id, 'https://arxiv.org/abs/2501.00003');
+    const { body } = await page(app, '2501.00003v1');
+    const shown = (id: string) => {
+      const target = body.targets[id];
+      return target && [target.passage, ...target.also ?? []].map((at) => {
+        const passage = body.passages[at]!;
+        return passage.kind === 'equation' ? [passage.tex, passage.number] : passageText(passage);
+      });
+    };
+    expect({
+      table: shown('S2.E1'), body: shown('S2.E2'), secondBody: shown('S2.E3'), group: shown('S2.E4'), row: shown('S2.E4.2'), split: shown('S2.E5'),
+    }).toEqual({
+      table: [['a=b', '(1)']], body: [['c=d', '(2)']], secondBody: [['e=f', '(3)']], group: [['p=q', '(4a)'], ['r=s', '(4b)']], row: [['r=s', '(4b)']],
+      split: [['t=u', '(5)'], ['v=w', undefined]],
+    });
+    expect(shown('S3.F1')).toEqual(['Figure 1: Both runs.']);
+    expect(shown('S3.F1.sf2')).toEqual(['Figure 1: Both runs.']);
+    expect(shown('S3.T1')).toEqual(['Table 1: Scores, next to Figure 1.', 'Grokfast | 790']);
+    expect(shown('S3.T2')).toEqual(['Table 2: A wide one.', expect.stringMatching(/^column0 \| .* \| column9$/)]);
+    // arXiv sometimes leaves a table's rows beside its caption, in the figure around both.
+    expect([shown('S3.F2'), shown('S3.T3')]).toEqual([['Figure 2: Stages.'], ['Table 3: Its rows are outside it.', 'Two stages']]);
+    // Two floats side by side share a wrapper, which has the ID of only one of them.
+    expect([shown('S3.F4'), shown('S3.F3.sf1')]).toEqual([['Figure 4: The second of two.'], ['Figure 3: The first of two.']]);
+    expect([shown('alg1'), shown('alg2')]).toEqual([['Algorithm 1 Averaging'], ['Algorithm 2 Filtering']]);
+    expect(shown('S2')).toEqual(['2 Method', 'The method starts here, as Figure 1 shows.']);
+    expect(shown('S4')).toEqual(['4 Limits', 'We tried one model.']);
+    expect(shown('S2.SS1')).toEqual(['2.1 Parts', 'There are two parts.']);
+    expect(shown('Thmtheorem1')).toEqual(['Theorem 1.', 'Every filter is linear.']);
+    expect(shown('S2.Px1')).toEqual(['Details.', 'There are two parts.']);
+    expect(shown('S2.I1.i2')).toEqual(['One.\nTwo.']);
+    expect([shown('S9.E9'), shown('S2.empty')]).toEqual([undefined, undefined]);
+  });
+
+  it('keeps equation numbers beside the plain text', async () => {
+    const { app, id } = await ready();
+    await add(app, id, 'https://arxiv.org/abs/2501.00003');
+    const { body } = await page(app, '2501.00003v1');
+    const equations = body.passages.filter((passage) => passage.kind === 'equation');
+    expect(equations.map((passage) => [passageText(passage), passage.number])).toEqual([
+      ['$$a=b$$', '(1)'], ['$$c=d$$', '(2)'], ['$$e=f$$', '(3)'], ['$$x=y$$', undefined], ['$$p=q$$', '(4a)'], ['$$r=s$$', '(4b)'],
+      ['$$t=u$$', '(5)'], ['$$v=w$$', undefined],
+    ]);
+  });
+
   it('opens a paper saved before citations could be opened as it was', async () => {
     const { app } = await ready();
     await app.server.close();

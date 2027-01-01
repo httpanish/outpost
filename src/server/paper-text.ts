@@ -1,9 +1,9 @@
 import { parseDocument } from 'htmlparser2';
-import { runsText, type Passage, type Run, type Targets } from '../shared/reader.ts';
+import { runsText, type Passage, type Run, type Target, type Targets } from '../shared/reader.ts';
 import type { Paper, Section } from '../shared/types.ts';
 
 /** The parts of a parsed page this file needs. */
-interface Node { type: string; data?: string; name?: string; attribs?: Record<string, string>; children?: Node[] }
+interface Node { type: string; data?: string; name?: string; attribs?: Record<string, string>; children?: Node[]; parent?: Node | null }
 
 /** Some papers have a page that only says "see the PDF". Real papers are far longer than this. */
 const SHORTEST_PAPER = 1_000;
@@ -123,7 +123,7 @@ export const FIGURE_NAME = /^(?:[\w-]+\/){0,4}[\w.-]{1,100}\.(?:png|jpe?g|gif|we
 
 export interface ReadPassages {
   passages: Passage[];
-  /** Where the paper's mentions lead. Only references have targets so far. */
+  /** Where the paper's mentions lead. A mention of something the reader doesn't show has no target. */
   targets: Targets;
   /** Figure names, in the order they first appear. */
   figures: string[];
@@ -132,59 +132,169 @@ export interface ReadPassages {
 /** Splits an arXiv web page into the passages the reader shows, keeping arXiv's element IDs. */
 export function readPassages(html: string, paperId: string): ReadPassages {
   const article = find(parseDocument(html), (node) => hasClass(node, 'ltx_document'));
-  const found: ReadPassages = { passages: [], targets: {}, figures: [] };
-  if (article) blocks(article, { ...found, paperId, id: null });
-  return found;
+  const walk: Walk = { passages: [], figures: [], paperId, id: null, targets: new Map(), titles: new Set() };
+  if (article) blocks(article, walk);
+  return { passages: walk.passages, targets: article ? findTargets(article, walk) : {}, figures: walk.figures };
 }
 
-interface Walk extends ReadPassages {
+interface Walk extends Omit<ReadPassages, 'targets'> {
   paperId: string;
   /** The ID of the `ltx_para` around a paragraph, which arXiv gives instead of one on the paragraph. */
   id: string | null;
+  /** What each element leads to, in the page's order. Findable passages and references only, not a figure's tables. */
+  targets: Map<Node, Target>;
+  /** Passages that only name what follows them, such as "Theorem 1." */
+  titles: Set<number>;
+}
+
+/** Looks up every mentioned ID. arXiv often puts one on a wrapper, which leads to the first passage inside it. */
+function findTargets(article: Node, walk: Walk): Targets {
+  const elements = new Map<string, Node>();
+  for (const node of findAll(article, (one) => Boolean(one.attribs?.id))) {
+    if (!elements.has(node.attribs!.id!)) elements.set(node.attribs!.id!, node);
+  }
+  const known = [...walk.targets];
+  const targets: [string, Target][] = [];
+  for (const id of mentionedIds(walk.passages)) {
+    const element = elements.get(id);
+    if (!element) continue;
+    const exact = walk.targets.get(element);
+    const [node, target] = (exact ? [element, exact] : known.find(([node]) => isWithin(node, element)) ?? targetAround(element, walk)) ?? [];
+    if (!node || !target) continue;
+    const also = target.also ?? shownWithTitle(node, target.passage, known, walk);
+    targets.push([id, { ...target, ...(also.length ? { also } : {}) }]);
+  }
+  return Object.fromEntries(targets);
+}
+
+/** The passage an element is part of, such as a figure for one of its panels. Being in a section isn't enough. */
+function targetAround(element: Node, { targets }: Walk): [Node, Target] | undefined {
+  for (let node = element.parent; node && node.name !== 'section'; node = node.parent) {
+    const target = targets.get(node);
+    if (target) return [node, target];
+  }
+  return undefined;
+}
+
+/** A title says little alone. A section's is shown with its first paragraph, and any other with what it names. */
+function shownWithTitle(title: Node, at: number, known: [Node, Target][], { passages, titles }: Walk): number[] {
+  const first = passages[at]!;
+  if (first.kind === 'heading') {
+    // The first paragraph can be in a subsection, but not in the next section.
+    const next = passages.findIndex((passage, index) => index > at && (passage.kind === 'heading'
+      ? passage.depth <= first.depth
+      : passage.kind === 'paragraph' && !titles.has(index)));
+    return next > 0 && passages[next]!.kind === 'paragraph' ? [next] : [];
+  }
+  const named = titles.has(at) && known.some(([node, target]) => target.passage === at + 1 && isWithin(node, title.parent!));
+  return named ? [at + 1] : [];
+}
+
+function isWithin(node: Node, wrapper: Node): boolean {
+  for (let at: Node | null | undefined = node; at; at = at.parent) if (at === wrapper) return true;
+  return false;
+}
+
+function mentionedIds(passages: Passage[]): Set<string> {
+  const ids = new Set<string>();
+  const read = (runs: Run[]): void => {
+    for (const run of runs) {
+      if ('note' in run) read(run.note);
+      else if ('text' in run && run.to !== undefined) ids.add(run.to);
+    }
+  };
+  for (const passage of passages) {
+    if (passage.kind === 'paragraph') read(passage.runs);
+    if (passage.kind === 'figure') read(passage.caption);
+    if (passage.kind === 'list') passage.items.forEach(read);
+    if (passage.kind === 'table') passage.rows.flat().forEach(read);
+  }
+  return ids;
+}
+
+const captionOf = (figure: Node) => figure.children?.find((child) => child.name === 'figcaption');
+
+/** The "10" of "Figure 10: Results", or null for a part such as "(a)". IDs don't tell the two apart. */
+function floatNumber(figure: Node): string | null {
+  const caption = figure.name === 'figure' && captionOf(figure);
+  return (caption && /^\p{L}[\p{L}.]*\s*(?:[A-Z]\.?)?(?:\d+\.)*(\d+)/u.exec(oneLine(plain(caption)))?.[1]) || null;
 }
 
 function blocks(node: Node, walk: Walk): void {
   const name = node.name ?? '';
   if (node.type !== 'tag' || SKIPPED_TAGS.has(name) || SKIPPED_CLASSES.some((skipped) => hasClass(node, skipped))) return;
   const id = node.attribs?.id ?? null;
-  const add = (passage: Passage) => void walk.passages.push(passage);
+  const add = (passage: Passage, from = node) => {
+    walk.targets.set(from, { passage: walk.passages.length });
+    walk.passages.push(passage);
+  };
 
   const depth = classes(node).map((one) => DEPTHS[one]).find((found) => found !== undefined);
   if (name === 'section' && depth !== undefined) {
     const heading = node.children?.find((child) => hasClass(child, 'ltx_title'));
     const title = heading ? oneLine(runsText(inline(heading))) : '';
-    add({ kind: 'heading', id, depth, title: title || 'Untitled section' });
+    add({ kind: 'heading', id, depth, title: title || 'Untitled section' }, heading ?? node);
     for (const child of node.children ?? []) if (child !== heading) blocks(child, walk);
     return;
   }
   if (name === 'table' && (hasClass(node, 'ltx_equation') || hasClass(node, 'ltx_equationgroup'))) {
     const rows = findAll(node, (one) => one.name === 'tr' && findAll(one, isMath).length > 0);
-    const equations = rows.map((row) => ({ id: row.attribs?.id ?? id, tex: findAll(row, isMath).map(texOf).join(' ') }));
     // A single equation can be split across rows, around its = sign.
-    const shown = hasClass(node, 'ltx_equationgroup') ? equations : [{ id, tex: equations.map((one) => one.tex).join(' ') }];
-    for (const equation of shown) if (equation.tex.trim()) add({ kind: 'equation', ...equation });
+    const equations = hasClass(node, 'ltx_equationgroup')
+      ? rows.map((row) => ({ from: row, id: row.attribs?.id ?? id, maths: findAll(row, isMath) }))
+      : [{ from: node, id, maths: rows.flatMap((row) => findAll(row, isMath)) }];
+    for (const { from, id, maths } of equations) {
+      const tex = maths.map(texOf).join(' ');
+      const tag = find(from, isEquationNumber);
+      const number = tag && oneLine(plain(tag));
+      if (tex.trim()) add({ kind: 'equation', id, tex, ...(number ? { number } : {}) }, from);
+    }
+    // One equation can take several rows, so an ID around them leads to the first and shows the rest with it.
+    for (const wrapper of [node, ...findAll(node, (one) => one.name === 'tbody')]) {
+      const rows = equations.flatMap(({ from }) => walk.targets.get(from) && isWithin(from, wrapper) ? walk.targets.get(from)!.passage : []);
+      if (rows.length > 1) walk.targets.set(wrapper, { passage: rows[0]!, also: rows.slice(1) });
+    }
     return;
   }
   if (name === 'table' && hasClass(node, 'ltx_tabular')) return add(table(node, id));
   if (name === 'figure') {
     // arXiv embeds vector figures as objects, and draws some others straight into the page.
-    const pictures = findAll(node, (one) => one.name === 'img' || one.name === 'object' || hasClass(one, 'ltx_picture'));
+    // Papers place numbered floats side by side in one figure to save space. Each is a passage of its own.
+    const floats = findAll(node, (one) => floatNumber(one) !== null);
+    const own = (test: (one: Node) => boolean) => findAll(node, test).filter((one) => !floats.some((float) => isWithin(one, float)));
+    const pictures = own(isPicture);
     const images = pictures.flatMap((picture) => figure(picture.attribs?.[picture.name === 'object' ? 'data' : 'src'] ?? '', walk));
-    const caption = node.children?.find((child) => child.name === 'figcaption') ?? find(node, (one) => one.name === 'figcaption');
-    add({ kind: 'figure', id, images, caption: caption ? inline(caption) : [], ...(pictures.length && !images.length ? { missing: true as const } : {}) });
-    for (const tabular of findAll(node, (one) => one.name === 'table' && hasClass(one, 'ltx_tabular'))) {
-      add(table(tabular, tabular.attribs?.id ?? id));
+    const caption = captionOf(node) ?? own((one) => one.name === 'figcaption')[0];
+    const tables = own(isTabular);
+    // arXiv can leave a table's rows beside the float with its caption, so they go with that instead.
+    const captionOnly = floats.find((float) => /T\d+$/.test(float.attribs?.id ?? '') && !find(float, (one) => isPicture(one) || isTabular(one)));
+    // A figure that only holds other floats side by side has nothing of its own to show.
+    if (caption || pictures.length || tables.length || !floats.length) add({ kind: 'figure', id, images, caption: caption ? inline(caption) : [], ...(pictures.length && !images.length ? { missing: true as const } : {}) });
+    const addTables = (under: Node) => {
+      const shown = walk.targets.get(under);
+      if (shown) shown.also = tables.map((_, index) => walk.passages.length + index);
+      for (const tabular of tables) walk.passages.push(table(tabular, tabular.attribs?.id ?? id));
+    };
+    if (!captionOnly) addTables(node);
+    for (const float of floats) {
+      if (!floats.some((other) => other !== float && isWithin(float, other))) blocks(float, walk);
+      if (tables.length && float === captionOnly) addTables(float);
     }
+    // With no caption of its own, the figure has the ID of one of its floats: Figures 9 and 10 share "S4.F10".
+    const named = floats.find((float) => floatNumber(float) === /\d+$/.exec(id ?? '')?.[0]);
+    const same = !captionOf(node) && named && walk.targets.get(named);
+    if (same) walk.targets.set(node, same);
     return;
   }
   if (name === 'ul' || name === 'ol') {
     const items = (node.children ?? []).filter((child) => child.name === 'li')
       .map((item) => ({ item, runs: inline(item) })).filter(({ runs }) => runs.length);
-    for (const [index, { item }] of items.entries()) {
-      const entry = hasClass(item, 'ltx_bibitem') && item.attribs?.id;
-      if (entry) walk.targets[entry] = { passage: walk.passages.length, item: index };
-    }
-    if (items.length) add({ kind: 'list', id, items: items.map(({ runs }) => runs) });
+    const references = items.filter(({ item }) => hasClass(item, 'ltx_bibitem'));
+    for (const reference of references) walk.targets.set(reference.item, { passage: walk.passages.length, item: items.indexOf(reference) });
+    const list: Passage = { kind: 'list', id, items: items.map(({ runs }) => runs) };
+    // A mention of an entry left out for having no text shouldn't lead to the whole reference list.
+    if (references.length) walk.passages.push(list);
+    else if (items.length) add(list);
     return;
   }
   if (name === 'pre' || hasClass(node, 'ltx_listing')) {
@@ -196,7 +306,10 @@ function blocks(node: Node, walk: Walk): void {
   // Titles outside the sections above: paragraph headings, theorems and proofs. They lead the text after them in bold.
   if (/^h[1-6]$/.test(name) && hasClass(node, 'ltx_title')) {
     const title = oneLine(runsText(inline(node)));
-    if (title) add({ kind: 'paragraph', id, runs: [{ text: title, style: 'strong' }] });
+    if (title) {
+      walk.titles.add(walk.passages.length);
+      add({ kind: 'paragraph', id, runs: [{ text: title, style: 'strong' }] });
+    }
     return;
   }
   if (name === 'p' || (name === 'math' && node.attribs?.display === 'block')) {
@@ -234,7 +347,10 @@ function figure(src: string, walk: Walk): number[] {
   return [walk.figures.length - 1];
 }
 
+const isPicture = (node: Node) => node.name === 'img' || node.name === 'object' || hasClass(node, 'ltx_picture');
+const isTabular = (node: Node) => node.name === 'table' && hasClass(node, 'ltx_tabular');
 const isMath = (node: Node) => node.name === 'math';
+const isEquationNumber = (node: Node) => hasClass(node, 'ltx_tag_equation') || hasClass(node, 'ltx_tag_equationgroup');
 const texOf = (node: Node) => node.attribs?.alttext ?? '';
 
 /** The text inside a block, as runs, with spacing tidied the way section text is. */

@@ -88,7 +88,7 @@ The code relies on these. Breaking one rarely shows up straight away.
 - **Live copy first:** the reply in memory is the truth while it runs, and the database can lag behind it. On start-up, replies left unfinished are marked as interrupted.
 - **Screen state:** the web `Store` is mutated in place. Call `changed()` afterwards or nothing redraws.
 - **Migrations** are append-only. Never edit one that has shipped.
-- **A passage's plain text never changes:** notes are found by exact quote. Anything read from the page beside the words, such as where a mention leads, is kept next to the text and never in it. An entry in the reference list stays part of one passage for the same reason.
+- **A passage's plain text never changes:** notes are found by exact quote. Anything read from the page beside the words, such as where a mention leads or an equation's number, is kept next to the text and never in it. An entry in the reference list stays part of one passage for the same reason.
 - **Notes stay where they were written:** a note keeps the version, passage ID and quote it was written on. It is found again each time it is shown, and never moved or rewritten.
 
 ## Boundaries

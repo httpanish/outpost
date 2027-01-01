@@ -622,11 +622,11 @@ const reader = (page: Page) => page.getByRole('region', { name: 'Paper', exact: 
 const notesPane = (page: Page) => page.getByRole('complementary', { name: 'Notes' });
 
 /** Opens the reading test paper from its card in Scout's chat. */
-async function openReader(page: Page, app: App, link = READ) {
+async function openReader(page: Page, app: App, link = READ, title = 'Reading Test: A paper to read') {
   const id = await scoutId(app);
   await addLink(app, id, link);
-  await card(page, /Reading Test/).getByRole('button', { name: 'Read' }).click();
-  await expect(page.getByRole('heading', { name: 'Reading Test: A paper to read' })).toBeVisible();
+  await card(page, new RegExp(title)).getByRole('button', { name: 'Read' }).click();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
   return id;
 }
 
@@ -912,6 +912,93 @@ test('shows a citation card across the bottom of a narrow screen', async ({ page
   const box = (await lookup(page).boundingBox())!;
   expect([box.x, box.width, box.y + box.height]).toEqual([0, 390, 760]);
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/citation-narrow.png` });
+});
+
+const openMentions = (page: Page, app: App) => openReader(page, app, 'https://arxiv.org/abs/2501.00003', 'Mention Test: Everything mentioned');
+const opened = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
+/** The first paragraph's, since captions and other passages mention some of the same things. */
+const mention = (page: Page, text: string) => citation(page, text).first();
+
+test('opens equations in a card with their numbers', async ({ page, app }) => {
+  await openMentions(page, app);
+  await mention(page, '2').click();
+  await expect(opened(page, 'Equation').locator('.katex')).toHaveCount(1);
+  await expect(opened(page, 'Equation').locator('annotation')).toHaveText('c=d');
+  await expect(opened(page, 'Equation')).toContainText('(2)');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/equation.png` });
+  await mention(page, '4b').click();
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await expect(opened(page, 'Equation').locator('annotation')).toHaveText('r=s');
+  await expect(opened(page, 'Equation')).toContainText('(4b)');
+});
+
+test('opens figures and tables in a card with their captions, scaled to fit', async ({ page, app }) => {
+  await openMentions(page, app);
+  await mention(page, 'Figure 1').click();
+  await expect(opened(page, 'Figure').getByRole('img', { name: 'Figure 1: Both runs.' })).toHaveCount(2);
+  await expect(opened(page, 'Figure').locator('figcaption')).toHaveText('Figure 1: Both runs.');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/figure.png` });
+  await mention(page, 'Table 1').click();
+  await expect(opened(page, 'Table')).toContainText('Table 1: Scores, next to Figure 1.');
+  await expect(opened(page, 'Table').getByRole('cell', { name: '790' })).toBeVisible();
+  // A mention inside a card is plain text.
+  await expect(opened(page, 'Table').getByRole('button')).toHaveCount(0);
+
+  for (const width of [1200, 390]) {
+    await page.setViewportSize({ width, height: 760 });
+    await mention(page, 'Table 2').click();
+    await expect(opened(page, 'Table').getByRole('cell')).toHaveCount(10);
+    const hidden = await opened(page, 'Table').evaluate((card) => {
+      const padding = parseFloat(getComputedStyle(card).paddingLeft);
+      const left = card.getBoundingClientRect().left + padding;
+      const right = card.getBoundingClientRect().right - padding;
+      return [...card.querySelectorAll('td')].filter((cell) => {
+        const box = cell.getBoundingClientRect();
+        return box.left < left - 1 || box.right > right + 1;
+      }).length;
+    });
+    expect(hidden).toBe(0);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/table-${width}.png` });
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
+});
+
+test('opens sections, theorems and algorithms in a card that shows how they start', async ({ page, app }) => {
+  await openMentions(page, app);
+  await mention(page, 'Section 2').click();
+  await expect(opened(page, 'Section').getByRole('heading')).toHaveText('2 Method');
+  await expect(opened(page, 'Section')).toContainText('The method starts here, as Figure 1 shows.');
+  await expect(opened(page, 'Section').getByRole('button')).toHaveCount(0);
+  await expect(opened(page, 'Section').locator('.katex')).toHaveCount(0);
+  await mention(page, 'Theorem 1').click();
+  await expect(opened(page, 'Passage')).toContainText('Theorem 1.');
+  await expect(opened(page, 'Passage')).toContainText('Every filter is linear.');
+  await mention(page, 'Algorithm 2').click();
+  await expect(opened(page, 'Passage')).toHaveText('Algorithm 2 Filtering');
+  await expect(reader(page).getByRole('button', { name: '99', exact: true })).toHaveCount(0);
+  await expect(reader(page).getByRole('button', { name: 'nothing' })).toHaveCount(0);
+});
+
+test('notes a numbered equation without its number', async ({ page, app }) => {
+  await openMentions(page, app);
+  const equation = reader(page).locator('.equation').filter({ hasText: '(2)' });
+  await expect(equation).toBeVisible();
+  const [whole, number] = [(await equation.boundingBox())!, (await equation.getByText('(2)').boundingBox())!];
+  expect(number.x + number.width).toBeGreaterThan(whole.x + whole.width - 4);
+  await equation.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    element.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  });
+  expect(await page.evaluate(() => getSelection()!.toString())).not.toContain('(2)');
+  await bar(page).getByRole('button', { name: '+ Note' }).click();
+  await notesPane(page).getByRole('button', { name: 'Save' }).click();
+  await expect(notesPane(page)).toContainText('Notes · 1');
+  const saved = await (await fetch(`${app.server.url}/api/papers/2501.00003v1/notes`)).json() as { quote: string }[];
+  expect(saved.map((note) => note.quote)).toEqual(['$$c=d$$']);
 });
 
 test('lists saved papers and reads one without a bot', async ({ page, app }) => {

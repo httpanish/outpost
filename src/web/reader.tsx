@@ -267,7 +267,7 @@ function Loaded({ bot, feed, page }: { bot: Bot | null; feed: ReaderFeed; page: 
         </aside>
         {notesPane}
       </div>
-      {lookup && view === 'text' && <LookupCard lookup={lookup} onClose={closeLookup} />}
+      {lookup && view === 'text' && <LookupCard lookup={lookup} figures={page.figures} figureUrl={feed.figureUrl} onClose={closeLookup} />}
       {selected && view === 'text' && (
         <div className="selection-bar" role="toolbar" aria-label="Selected text" style={{ top: selected.top, left: selected.left }}
           onMouseDown={(event) => event.preventDefault()}>

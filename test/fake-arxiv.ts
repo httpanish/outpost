@@ -37,6 +37,46 @@ export const READER_BODY = (filter = 'The slow component of the gradient is resp
     <li id="bib.bib20" class="ltx_bibitem"><span class="ltx_bibblock">Xidong Feng. Tree search. 2024.</span> <span class="ltx_bibblock">External Links: <a href="https://example.com/evil" class="ltx_ref">2309.17179</a>, <a href="https://example.com/evil" class="ltx_ref">Link</a>.</span></li>
   </ul></section>`;
 
+const ref = (id: string, text: string) => `<a href="#${id}" title="" class="ltx_ref"><span class="ltx_text ltx_ref_tag">${text}</span></a>`;
+const equationRow = (tex: string, number?: string, id = '') => `<tr${id && ` id="${id}"`} class="ltx_equation ltx_eqn_row ltx_align_baseline"><td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+  <td class="ltx_td ltx_align_right ltx_eqn_cell"><math alttext="${tex}" display="inline"><mi>junk</mi></math></td><td class="ltx_eqn_cell ltx_eqn_center_padright"></td>${
+  number ? `<td rowspan="1" class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right"><span class="ltx_tag ltx_tag_equation ltx_align_right">${number}</span></td>` : ''}</tr>`;
+const WIDE = Array.from({ length: 10 }, (_, index) => `<td class="ltx_td">column${index}</td>`).join('');
+
+/** Mentions of everything but references, with arXiv's IDs on the wrappers it really puts them on. */
+const MENTIONS_BODY = () => `
+<section id="S1" class="ltx_section"><h2 class="ltx_title"><span class="ltx_tag">1 </span>Overview</h2>
+  <div id="S1.p1" class="ltx_para"><p id="S1.p1.1" class="ltx_p">Equations: Eq. ${ref('S2.E1', '1')}, Eq. ${ref('S2.E2', '2')}, Eq. ${ref('S2.E3', '3')}, Eq. ${ref('S2.E4', '4')}, Eq. ${ref('S2.E4.2', '4b')}, Eq. ${ref('S2.E5', '5')}.
+    Floats: ${ref('S3.F1', 'Figure 1')}, ${ref('S3.F1.sf2', 'Figure 1(b)')}, ${ref('S3.T1', 'Table 1')}, ${ref('S3.T2', 'Table 2')}, ${ref('S3.F2', 'Figure 2')}, ${ref('S3.T3', 'Table 3')}, ${ref('S3.F4', 'Figure 4')}, ${ref('S3.F3.sf1', 'Figure 3(a)')}, ${ref('alg1', 'Algorithm 1')}, ${ref('alg2', 'Algorithm 2')}.
+    Text: ${ref('S2', 'Section 2')}, ${ref('S4', 'Section 4')}, ${ref('S2.SS1', 'Section 2.1')}, ${ref('Thmtheorem1', 'Theorem 1')}, ${ref('S2.Px1', 'Details')}, ${ref('S2.I1.i2', 'item 2')}. Lost: ${ref('S9.E9', '99')}, ${ref('S2.empty', 'nothing')}. ${filler}</p></div></section>
+<section id="S2" class="ltx_section"><h2 class="ltx_title"><span class="ltx_tag">2 </span>Method</h2>
+  <table id="S2.E1" class="ltx_equation ltx_eqn_table"><tbody><tr class="ltx_equation ltx_eqn_row"><td class="ltx_eqn_cell"><math alttext="a=b" display="block"><mi>junk</mi></math></td><td rowspan="1" class="ltx_eqn_cell ltx_eqn_eqno"><span class="ltx_tag ltx_tag_equation ltx_align_right">(1)</span></td></tr></tbody></table>
+  <div id="S2.empty" class="ltx_para"></div>
+  <div id="S2.p1" class="ltx_para"><p class="ltx_p">The method starts here, as ${ref('S3.F1', 'Figure 1')} shows.</p>
+    <table id="S2.EGx1" class="ltx_equationgroup ltx_eqn_align ltx_eqn_table"><tbody id="S2.E2">${equationRow('c=d', '(2)')}</tbody><tbody id="S2.E3">${equationRow('e=f', '(3)')}</tbody><tbody id="S2.Ex1">${equationRow('x=y')}</tbody></table>
+    <table id="S2.E4" class="ltx_equationgroup ltx_eqn_table"><tbody><tr id="S2.EGx2" class="ltx_eqn_row"><td class="ltx_eqn_cell"></td></tr>${equationRow('p=q', '(4a)', 'S2.E4.1')}${equationRow('r=s', '(4b)', 'S2.E4.2')}</tbody></table>
+    <table id="S2.E5" class="ltx_equationgroup ltx_eqn_table"><tbody>${equationRow('t=u', '(5)', 'S2.E5X').replace('ltx_tag_equation ', 'ltx_tag_equationgroup ')}${equationRow('v=w', undefined, 'S2.E5Xa')}</tbody></table></div>
+  <div id="Thmtheorem1" class="ltx_theorem ltx_theorem_theorem"><h6 class="ltx_title ltx_runin ltx_title_theorem"><span class="ltx_tag ltx_tag_theorem"><span class="ltx_text ltx_font_bold">Theorem 1</span></span><span class="ltx_text ltx_font_bold">.</span></h6>
+    <div id="Thmtheorem1.p1" class="ltx_para"><p class="ltx_p">Every filter is linear.</p></div></div>
+  <section id="S2.SS1" class="ltx_subsection"><h3 class="ltx_title"><span class="ltx_tag">2.1 </span>Parts</h3>
+    <section id="S2.Px1" class="ltx_paragraph"><h5 class="ltx_title">Details.</h5><div id="S2.Px1.p1" class="ltx_para"><p class="ltx_p">There are two parts.</p></div></section>
+    <div id="S2.p2" class="ltx_para"><ul id="S2.I1" class="ltx_itemize"><li id="S2.I1.i1" class="ltx_item"><p class="ltx_p">One.</p></li><li id="S2.I1.i2" class="ltx_item"><p class="ltx_p">Two.</p></li></ul></div></section></section>
+<section id="S3" class="ltx_section"><h2 class="ltx_title"><span class="ltx_tag">3 </span>Results</h2>
+  <figure id="S3.F1" class="ltx_figure"><div class="ltx_flex_figure"><div class="ltx_flex_cell"><figure id="S3.F1.sf1" class="ltx_figure ltx_figure_panel"><img src="2501.00003v1/left.png" alt=""><figcaption class="ltx_caption">(a) Left.</figcaption></figure></div>
+    <div class="ltx_flex_cell"><figure id="S3.F1.sf2" class="ltx_figure ltx_figure_panel"><img src="2501.00003v1/right.png" alt=""><figcaption class="ltx_caption">(b) Right.</figcaption></figure></div>
+    <div class="ltx_flex_cell"><figure id="S3.T1" class="ltx_table ltx_figure_panel"><figcaption class="ltx_caption">Table 1: Scores, next to ${ref('S3.F1', 'Figure 1')}.</figcaption><table id="S3.T1.1" class="ltx_tabular"><tbody><tr><td class="ltx_td">Grokfast</td><td class="ltx_td">790</td></tr></tbody></table></figure></div></div>
+    <figcaption class="ltx_caption">Figure 1: Both runs.</figcaption></figure>
+  <figure id="S3.T2" class="ltx_table"><table id="S3.T2.1" class="ltx_tabular"><tbody><tr>${WIDE}</tr></tbody></table><figcaption class="ltx_caption">Table 2: A wide one.</figcaption></figure>
+  <figure id="S3.F2" class="ltx_figure"><img src="2501.00003v1/left.png" alt=""><figcaption class="ltx_caption">Figure 2: Stages.</figcaption>
+    <figure id="S3.T3" class="ltx_table ltx_figure_panel"><figcaption class="ltx_caption">Table 3: Its rows are outside it.</figcaption></figure><table id="S3.F2.7" class="ltx_tabular"><tbody><tr><td class="ltx_td">Two stages</td></tr></tbody></table></figure>
+  <table id="S3.1" class="ltx_tabular"><tbody><tr><td class="ltx_td">Loose</td></tr></tbody></table>
+  <figure id="S3.fig1" class="ltx_figure"><div class="ltx_flex_figure"><div class="ltx_flex_cell"><figure id="alg1" class="ltx_float ltx_figure_panel ltx_float_algorithm"><figcaption class="ltx_caption">Algorithm 1 Averaging</figcaption></figure></div>
+    <div class="ltx_flex_cell"><figure id="alg2" class="ltx_float ltx_figure_panel ltx_float_algorithm"><figcaption class="ltx_caption">Algorithm 2 Filtering</figcaption></figure></div></div></figure>
+  <figure id="S3.F4" class="ltx_figure"><div class="ltx_flex_figure"><div class="ltx_flex_cell"><figure id="S3.F4.fig1" class="ltx_figure ltx_figure_panel"><figure id="S3.F3.sf1" class="ltx_figure ltx_figure_panel"><img src="2501.00003v1/left.png" alt=""><figcaption class="ltx_caption">(a)</figcaption></figure><figcaption class="ltx_caption">Figure 3: The first of two.</figcaption></figure></div>
+    <div class="ltx_flex_cell"><figure id="S3.F4.fig2" class="ltx_figure ltx_figure_panel"><img src="2501.00003v1/right.png" alt=""><figcaption class="ltx_caption">Figure 4: The second of two.</figcaption></figure></div></div></figure></section>
+<section id="S4" class="ltx_section"><h2 class="ltx_title"><span class="ltx_tag">4 </span>Limits</h2>
+  <section id="S4.SS1" class="ltx_subsection"><h3 class="ltx_title"><span class="ltx_tag">4.1 </span>Scope</h3><div id="S4.SS1.p1" class="ltx_para"><p class="ltx_p">We tried one model.</p></div></section></section>`;
+
 /** Vector figures: one as its own file, and one drawn straight into the page. */
 const VECTOR_BODY = () => `
 <section id="S1" class="ltx_section"><h2 class="ltx_title">1 Results</h2><div id="S1.p1" class="ltx_para"><p class="ltx_p">${filler}</p></div>
@@ -70,6 +110,7 @@ export class FakeArxiv {
       older: { 1: READER_BODY('The slow part of the gradient matters. With λ = 5 for MNIST.') }, figures: ['curve.png'],
     }],
     ['2501.00002', { version: 1, title: 'Vector Test: Drawn figures', body: VECTOR_BODY(), figures: ['figs/plot.svg'] }],
+    ['2501.00003', { version: 1, title: 'Mention Test: Everything mentioned', body: MENTIONS_BODY(), figures: ['left.png', 'right.png'] }],
   ]);
   /** Bytes served for every PDF. */
   pdf: Uint8Array = new TextEncoder().encode('%PDF-1.4 fake');
