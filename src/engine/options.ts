@@ -33,7 +33,7 @@ export function withoutApiKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
-/** Everything a bot is allowed to do is decided here. See "Locked-down options" in spec 0001. */
+/** Everything a bot is allowed to do is decided here. See ADR-0006. */
 export function sessionOptions(session: {
   executable: string;
   workspace: string;

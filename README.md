@@ -30,6 +30,6 @@ Outpost gets papers from arXiv, and searches for them and checks for retractions
 | `OUTPOST_PORT` | `4317` |
 | `OUTPOST_HOME` | `~/.outpost` |
 
-Specs are in [docs/specs](docs/specs).
+How the code is organised is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Specs are linked from [docs/ROADMAP.md](docs/ROADMAP.md) and decisions are in [docs/adr](docs/adr).
 
 Created in [T3 Code](https://t3.codes).
