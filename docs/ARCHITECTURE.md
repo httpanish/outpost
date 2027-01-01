@@ -27,7 +27,7 @@ The server owns the reply from start to finish, so the reply continues with no t
 
 Types and small helpers used by both sides: messages and their parts, papers, bots, the server's events, and error codes. A shape the server and the screen both handle belongs here.
 
-- `reader.ts` holds the reader's passages and notes, and the plain text form of a passage. Offsets in notes and selections count characters of that form.
+- `reader.ts` holds the reader's passages and notes, the targets that mentions lead to, and the plain text form of a passage. Offsets in notes and selections count characters of that form.
 - `anchor.ts` finds a note's passage again in any version of a paper.
 
 ### `src/engine`
@@ -62,6 +62,7 @@ The React screen, built by Vite.
 - `chat-feed.ts` keeps one chat's messages in step with the event stream. `reader-data.ts` does the same for one version of a paper in the reader.
 - `papers.tsx` lists every saved paper, so notes stay reachable after their chats are gone. The reader opened from it has no bot.
 - `passages.tsx` draws passages so that every piece of text carries its plain-text offset, and turns a selection back into offsets.
+- `lookup-card.tsx` shows what a mention leads to in a card beside the text.
 - The `.tsx` files are components that read from the store and call its methods. `route.ts` is a small router built on the browser's history.
 
 ### `test`
@@ -87,6 +88,7 @@ The code relies on these. Breaking one rarely shows up straight away.
 - **Live copy first:** the reply in memory is the truth while it runs, and the database can lag behind it. On start-up, replies left unfinished are marked as interrupted.
 - **Screen state:** the web `Store` is mutated in place. Call `changed()` afterwards or nothing redraws.
 - **Migrations** are append-only. Never edit one that has shipped.
+- **A passage's plain text never changes:** notes are found by exact quote. Anything read from the page beside the words, such as where a mention leads, is kept next to the text and never in it. An entry in the reference list stays part of one passage for the same reason.
 - **Notes stay where they were written:** a note keeps the version, passage ID and quote it was written on. It is found again each time it is shown, and never moved or rewritten.
 
 ## Boundaries

@@ -2,9 +2,12 @@
 import type { Place } from './anchor.ts';
 import type { PaperCard, PaperStatus } from './types.ts';
 
-/** A piece of a passage. Links in papers are kept as text, since Outpost never opens them. */
+/**
+ * A piece of a passage. Links in papers are kept as text, since Outpost never opens them. One that leads
+ * within the paper is a mention: `to` is the element ID it links to, which may have no target.
+ */
 export type Run =
-  | { text: string; style?: 'em' | 'strong' }
+  | { text: string; style?: 'em' | 'strong'; to?: string }
   | { tex: string; display?: true }
   | { note: Run[] };
 
@@ -18,6 +21,12 @@ export type Passage =
   | { kind: 'figure'; id: string | null; images: number[]; caption: Run[]; missing?: true }
   | { kind: 'list'; id: string | null; items: Run[][] }
   | { kind: 'listing'; id: string | null; code: string };
+
+/** Where a mention leads: a passage's position, and for a reference its position in that list. */
+export interface Target { passage: number; item?: number }
+
+/** By arXiv's element ID. */
+export type Targets = Record<string, Target>;
 
 export const CELL_GAP = ' | ';
 export const LINE_GAP = '\n';
@@ -68,6 +77,8 @@ export interface ReaderPage {
   paper: PaperCard & { abstract: string };
   /** The abstract comes first, then the paper's own passages. */
   passages: Passage[];
+  /** Empty for papers saved before mentions were read. */
+  targets: Targets;
   figures: FigureState[];
   status: PaperStatus | null;
 }

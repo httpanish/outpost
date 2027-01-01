@@ -1,8 +1,12 @@
 import { Fragment, type ReactNode } from 'react';
 import {
-  CELL_GAP, LINE_GAP, NOTE_OFFSET, runsText, runText, type FigureState, type Passage, type Run,
+  CELL_GAP, LINE_GAP, NOTE_OFFSET, runsText, runText,
+  type FigureState, type Passage, type Run, type Target, type Targets,
 } from '../shared/reader.ts';
 import { Equation } from './equation.tsx';
+
+/** Null for a mention that leads nowhere. IDs come from the paper, so one may be `constructor`. */
+export const targetOf = (targets: Targets, id: string): Target | null => (Object.hasOwn(targets, id) ? targets[id]! : null);
 
 /** A highlighted range of a passage's plain text. `noteId` is null for a note being written. */
 export interface Mark { start: number; end: number; noteId: string | null }
@@ -11,19 +15,21 @@ interface Drawing {
   marks: Mark[];
   /** The note whose highlight flashes. */
   flash: string | null;
+  /** Mentions with a target are buttons. The rest are plain text. */
+  targets: Targets;
 }
 
 /**
  * Draws one passage. Every piece of text carries `data-at`, its offset in the passage's plain text, and
  * equations carry `data-atom`, their length, so a selection maps back to the exact characters.
  */
-export function PassageView({ passage, index, marks, flash, figures, figureUrl }: {
+export function PassageView({ passage, index, marks, flash, targets, figures, figureUrl }: {
   passage: Passage;
   index: number;
   figures: FigureState[];
   figureUrl: (index: number) => string;
 } & Drawing) {
-  const drawing = { marks, flash };
+  const drawing = { marks, flash, targets };
   const at = { 'data-passage': index, id: `passage-${index}` };
   switch (passage.kind) {
     case 'heading': {
@@ -90,7 +96,35 @@ function Figure({ state, url, caption }: { state: FigureState; url: string; capt
   );
 }
 
+/** Runs outside the paper's text, with no highlights and every mention as plain text. */
+export function Runs({ runs: list }: { runs: Run[] }) {
+  return <>{runs(list, 0, { marks: [], flash: null, targets: {} })}</>;
+}
+
+/** Neighbouring runs that lead to the same place are one mention, such as a name partly in italics. */
 function runs(list: Run[], start: number, drawing: Drawing): ReactNode[] {
+  const drawn: ReactNode[] = [];
+  let offset = start;
+  for (let from = 0, end; from < list.length; from = end) {
+    const leads = mentionOf(list[from]!, drawing);
+    for (end = from + 1; leads !== null && end < list.length && mentionOf(list[end]!, drawing) === leads;) end++;
+    const pieces = plainRuns(list.slice(from, end), offset, drawing);
+    drawn.push(leads === null ? <Fragment key={from}>{pieces}</Fragment> : <Mention key={from} to={leads}>{pieces}</Mention>);
+    offset += runsText(list.slice(from, end)).length;
+  }
+  return drawn;
+}
+
+function mentionOf(run: Run, { targets }: Drawing): string | null {
+  return 'text' in run && run.to !== undefined && targetOf(targets, run.to) ? run.to : null;
+}
+
+/** Not a `<button>`, whose text can't be selected by dragging or broken across lines. The reader opens it. */
+function Mention({ to, children }: { to: string; children: ReactNode }) {
+  return <span className="mention" role="button" tabIndex={0} aria-haspopup="dialog" data-mention={to}>{children}</span>;
+}
+
+function plainRuns(list: Run[], start: number, drawing: Drawing): ReactNode[] {
   let offset = start;
   return list.map((run, index) => {
     const at = offset;

@@ -1,7 +1,7 @@
 import { CONTEXT, findNote } from '../shared/anchor.ts';
 import {
   ABSTRACT_ID, abstractRuns, NOTE_LIMITS, passageText, sectionOf,
-  type FigureState, type Note, type Passage, type PlacedNote, type ReaderPage, type SavedPaper,
+  type FigureState, type Note, type Passage, type PlacedNote, type ReaderPage, type SavedPaper, type Targets,
 } from '../shared/reader.ts';
 import { paperId, readPaperId, type Paper, type ServerEvent } from '../shared/types.ts';
 import type { NotesOnPaper } from '../engine/index.ts';
@@ -9,6 +9,7 @@ import { PaperProblem, TooLarge, type Arxiv } from './arxiv.ts';
 import { RequestError } from './chats.ts';
 import type { Database, PaperVersion } from './db.ts';
 import type { PaperFiles } from './paper-files.ts';
+import type { ReadPassages } from './paper-text.ts';
 
 /** More would take minutes to fetch, given arXiv's gap between requests. */
 export const FIGURES_PER_PAPER = 60;
@@ -56,6 +57,7 @@ export class Reader {
     return {
       paper: { arxivId, version, title, authors, abstract, abstractOnly },
       passages,
+      targets: movedBy(passages.length - text.passages.length, text.targets),
       figures,
       status: this.db.findStatus(arxivId),
     };
@@ -176,20 +178,20 @@ export class Reader {
   }
 
   /** Papers saved before the reader get their web page again, once. */
-  private async text(paper: Paper): Promise<{ passages: Passage[]; figures: string[] }> {
+  private async text(paper: Paper): Promise<ReadPassages> {
     const saved = this.db.readerText(paper.arxivId, paper.version);
-    if (saved?.passages) return { passages: saved.passages, figures: saved.figures };
+    if (saved?.passages) return { ...saved, passages: saved.passages };
     await this.once(`text ${paperId(paper)}`, async () => {
       const read = await this.arxiv.read(paper, this.signal).catch((error) => {
         if (error instanceof PaperProblem && error.cause) this.log(`Could not reach arXiv: ${String(error.cause)}`);
         throw new RequestError(503, 'arxiv_unavailable',
           "Outpost can't get this paper from arXiv right now. Check your internet connection, then try again.");
       });
-      this.db.saveReaderText(paper, { passages: read.passages, figures: read.figures });
+      this.db.saveReaderText(paper, read);
     });
     const fetched = this.db.readerText(paper.arxivId, paper.version);
     if (!fetched?.passages) throw new RequestError(404, 'not_found', "That paper isn't saved in Outpost.");
-    return { passages: fetched.passages, figures: fetched.figures };
+    return { ...fetched, passages: fetched.passages };
   }
 
   /** Top first, through arXiv's queue. Closing the reader doesn't stop them. */
@@ -239,6 +241,11 @@ function withAbstract(paper: Paper, passages: Passage[]): Passage[] {
     { kind: 'paragraph', id: ABSTRACT_ID, runs: abstractRuns(paper.abstract) },
     ...passages,
   ];
+}
+
+/** Targets are saved as positions in the paper's own passages, before the abstract is put in front. */
+function movedBy(before: number, targets: Targets): Targets {
+  return Object.fromEntries(Object.entries(targets).map(([id, target]) => [id, { ...target, passage: target.passage + before }]));
 }
 
 const toSearchable = (passage: Passage) => ({ id: passage.id, text: passageText(passage) });

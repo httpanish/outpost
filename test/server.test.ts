@@ -745,7 +745,7 @@ describe('paper status', () => {
     }
     await app.server.close();
     const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
-    db.exec(`DROP TABLE notes; ALTER TABLE papers DROP COLUMN passages; ALTER TABLE papers DROP COLUMN figures;
+    db.exec(`DROP TABLE notes; ALTER TABLE papers DROP COLUMN passages; ALTER TABLE papers DROP COLUMN targets; ALTER TABLE papers DROP COLUMN figures;
       DROP TABLE paper_statuses; PRAGMA user_version = 2`);
     db.close();
     const again = await boot(app.dataFolder);
@@ -940,13 +940,49 @@ describe('reader', () => {
       ['listing', null, 'def f(x):\n  return x'],
       ['paragraph', null, 'Training details.'],
       ['paragraph', 'S2.SS0.SSS0.Px1.p1', 'We train once.'],
+      ['heading', 'S3', '3 Related work'],
+      ['paragraph', 'S3.p1', 'Others saw this early [7, 12], and Power et al. named it. Lost: 99, odd, elsewhere. See 20.'],
+      ['heading', 'bib', 'References'],
+      ['list', null, '[7] Alethea Power. Grokking, as in [12]. arXiv preprint arXiv:2201.02177, 2022.\n'
+        + '[12] Ada Lovelace. Notes on the Engine. 1843. Online.\n'
+        + 'Xidong Feng. Tree search. 2024. External Links: 2309.17179, Link.'],
     ]);
-    expect((body.passages.at(-2) as Extract<Passage, { kind: 'paragraph' }>).runs).toEqual([{ text: 'Training details.', style: 'strong' }]);
+    expect((body.passages[12] as Extract<Passage, { kind: 'paragraph' }>).runs).toEqual([{ text: 'Training details.', style: 'strong' }]);
     const { runs } = body.passages[3] as Extract<Passage, { kind: 'paragraph' }>;
     expect(runs.slice(0, 6)).toEqual([
       { text: 'Grokking takes ' }, { text: 'many', style: 'em' }, { text: ' steps, about ' }, { tex: '10^{5}' },
       { text: ' of them.' }, { note: [{ text: 'See the appendix.' }] },
     ]);
+  });
+
+  it('reads citations beside the text, and where each leads', async () => {
+    const { app } = await ready();
+    const { body } = await page(app);
+    const { runs } = body.passages[15] as Extract<Passage, { kind: 'paragraph' }>;
+    expect(runs).toEqual([
+      { text: 'Others saw this early [' }, { text: '7', to: 'bib.bib7' }, { text: ', ' }, { text: '12', to: 'bib.bib12' }, { text: '], and ' },
+      { text: 'Power ', to: 'bib.bib7' }, { text: 'et al.', style: 'em', to: 'bib.bib7' }, { text: ' named it. Lost: ' },
+      { text: '99', to: 'bib.bib99' }, { text: ', ' }, { text: 'odd', to: 'constructor' }, { text: ', elsewhere. See ' }, { text: '20', to: 'bib.bib20' }, { text: '.' },
+    ]);
+    // An entry with no text isn't in the list, so it has no target.
+    expect(body.targets).toEqual({
+      'bib.bib7': { passage: 17, item: 0 }, 'bib.bib12': { passage: 17, item: 1 }, 'bib.bib20': { passage: 17, item: 2 },
+    });
+    await app.server.close();
+    expect((await page(await boot(app.dataFolder))).body.targets).toEqual(body.targets);
+  });
+
+  it('opens a paper saved before citations could be opened as it was', async () => {
+    const { app } = await ready();
+    await app.server.close();
+    const db = new DatabaseSync(join(app.dataFolder, 'outpost.db'));
+    db.exec('ALTER TABLE papers DROP COLUMN targets; PRAGMA user_version = 4');
+    db.close();
+    const again = await boot(app.dataFolder);
+    const { body } = await page(again);
+    expect(body.passages).toHaveLength(18);
+    expect(body.targets).toEqual({});
+    expect(again.arxiv.requests.filter((url) => url.endsWith('/html/2501.00001v2'))).toEqual([]);
   });
 
   it('gets figures from the paper\'s own web folder only, and tells open tabs', async () => {
@@ -1005,7 +1041,7 @@ describe('reader', () => {
       code: 'arxiv_unavailable', message: "Outpost can't get this paper from arXiv right now. Check your internet connection, then try again.",
     });
     again.arxiv.offline = false;
-    expect((await page(again)).body.passages).toHaveLength(14);
+    expect((await page(again)).body.passages).toHaveLength(18);
     const pages = () => again.arxiv.requests.filter((url) => url.endsWith('/html/2501.00001v2'));
     expect(pages()).toHaveLength(2);
     await page(again);

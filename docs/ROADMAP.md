@@ -4,11 +4,10 @@ One line per feature. Details of unfinished features go in a spec, which is a Gi
 
 ## Now
 
-Nothing yet.
+- [ ] Smart reader: open citations, equations and figures in place, find definitions, explain a passage ([spec](https://github.com/httpanish/outpost/issues/28))
 
 ## Next
 
-- [ ] Smart reader: open citations, equations and figures in place, find definitions, explain a passage ([spec](https://github.com/httpanish/outpost/issues/28))
 - [ ] Code finding and claim-to-code links
 - [ ] "Can this run?" check
 - [ ] Auditor: compares a paper with its code
