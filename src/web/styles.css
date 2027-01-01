@@ -251,19 +251,29 @@ legend { padding: 0 0 6px; }
 .paper-text h4.passage { font-size: 15px; }
 .paper-text ul.passage { padding-left: 22px; list-style: disc; }
 .paper-text pre.passage { background: #141414; border-radius: 10px; padding: 12px; overflow-x: auto; font: 13px/1.5 ui-monospace, monospace; }
-.paper-text .equation { overflow-x: auto; overflow-y: hidden; }
-.paper-text table { border-collapse: collapse; font-size: 14px; }
-.paper-text td { border: 1px solid #3a3a3a; padding: 4px 10px; }
-.paper-text figure { margin: 0 0 18px; display: grid; gap: 8px; justify-items: center; }
-.paper-text figure img { max-width: 100%; height: auto; background: #fff; border-radius: 6px; padding: 6px; }
-.paper-text figcaption { font-size: 14px; color: var(--quiet); justify-self: stretch; }
+.passage.equation { display: flex; align-items: center; gap: 12px; }
+.passage.equation > [data-atom] { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.equation-number { flex: none; user-select: none; }
+.passage table { border-collapse: collapse; font-size: 14px; }
+.passage td { border: 1px solid #3a3a3a; padding: 4px 10px; }
+figure.passage { margin: 0; display: grid; gap: 8px; justify-items: center; }
+.paper-text figure.passage { margin-bottom: 18px; }
+figure.passage img { max-width: 100%; height: auto; background: #fff; border-radius: 6px; padding: 6px; }
+figure.passage figcaption { font-size: 14px; color: var(--quiet); justify-self: stretch; }
 .figure-missing { padding: 18px; border: 1px dashed var(--line); border-radius: 10px; }
 .footnote { font-size: 0.85em; color: var(--quiet); }
 .reader-note { padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; }
 .mention { cursor: pointer; border-radius: 3px; text-decoration: underline dotted #777; text-underline-offset: 3px; }
 .mention:hover, .mention:focus-visible { color: #8cc2ff; text-decoration-color: currentColor; }
-.lookup-card { position: fixed; z-index: 5; left: clamp(8px, var(--left), calc(100vw - 428px)); top: var(--top); bottom: var(--bottom); width: 420px; max-height: var(--room); overflow-y: auto; display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); box-shadow: 0 4px 16px rgb(0 0 0 / 0.4); font-size: 14px; overflow-wrap: anywhere; outline: 0; }
-.lookup-card p { margin: 0; }
+.lookup-card { position: fixed; z-index: 5; left: clamp(8px, var(--left), calc(100vw - var(--width) - 8px)); top: var(--top); bottom: var(--bottom); --width: 420px; width: var(--width); max-height: var(--room); overflow-y: auto; display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); box-shadow: 0 4px 16px rgb(0 0 0 / 0.4); font-size: 14px; overflow-wrap: anywhere; outline: 0; }
+.lookup-card.wide { --width: min(600px, 100vw - 16px); }
+.lookup-card p, .lookup-card ul, .lookup-card pre { margin: 0; }
+.lookup-card :is(h2, h3, h4) { margin: 0; font-size: 15px; }
+.lookup-card ul { padding-left: 20px; }
+.lookup-card pre, .lookup-card .fitted { overflow-x: auto; }
+/* Leaves room for a line or two of caption. */
+.lookup-card figure.passage img { max-height: max(90px, (var(--room) - 90px) / var(--pictures)); object-fit: contain; }
+.lookup-card .fitted table { overflow-wrap: normal; }
 .lookup-card a { color: #8cc2ff; }
 mark.highlight, span.highlight { background: rgb(74 158 255 / 0.25); color: inherit; border-bottom: 2px solid #4a9eff; cursor: pointer; }
 .highlight.draft { border-bottom-style: dashed; }
@@ -333,6 +343,7 @@ button.note-quote:hover:not(:disabled) { background: none; color: var(--text); }
   .narrow-tabs { display: flex; }
   .paper-text { padding: 16px 14px 48px; }
   .lookup-card { inset: auto 0 0; width: auto; max-height: 50dvh; padding-bottom: 20px; border-width: 1px 0 0; border-radius: 16px 16px 0 0; }
+  .lookup-card figure.passage img { max-height: max(90px, (50dvh - 110px) / var(--pictures)); }
   .code-pane, .notes-pane { display: none; }
   .showing-notes .notes-pane, .showing-code .code-pane { display: flex; position: absolute; inset: 0; z-index: 2; width: auto; border: 0; background: var(--panel); }
   .showing-code .code-strip { display: none; }

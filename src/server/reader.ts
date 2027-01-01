@@ -245,7 +245,11 @@ function withAbstract(paper: Paper, passages: Passage[]): Passage[] {
 
 /** Targets are saved as positions in the paper's own passages, before the abstract is put in front. */
 function movedBy(before: number, targets: Targets): Targets {
-  return Object.fromEntries(Object.entries(targets).map(([id, target]) => [id, { ...target, passage: target.passage + before }]));
+  return Object.fromEntries(Object.entries(targets).map(([id, target]) => [id, {
+    ...target,
+    passage: target.passage + before,
+    ...(target.also ? { also: target.also.map((passage) => passage + before) } : {}),
+  }]));
 }
 
 const toSearchable = (passage: Passage) => ({ id: passage.id, text: passageText(passage) });

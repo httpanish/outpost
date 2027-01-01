@@ -15,15 +15,19 @@ export type Run =
 export type Passage =
   | { kind: 'heading'; id: string | null; depth: number; title: string }
   | { kind: 'paragraph'; id: string | null; runs: Run[] }
-  | { kind: 'equation'; id: string | null; tex: string }
+  /** `number` is as the paper writes it, such as "(5)". It is not part of the plain text. */
+  | { kind: 'equation'; id: string | null; tex: string; number?: string }
   | { kind: 'table'; id: string | null; rows: Run[][][] }
   /** `images` are positions in the paper's figure list. `missing` marks a figure whose pictures can't be shown. */
   | { kind: 'figure'; id: string | null; images: number[]; caption: Run[]; missing?: true }
   | { kind: 'list'; id: string | null; items: Run[][] }
   | { kind: 'listing'; id: string | null; code: string };
 
-/** Where a mention leads: a passage's position, and for a reference its position in that list. */
-export interface Target { passage: number; item?: number }
+/**
+ * Where a mention leads: a passage's position, and for a reference its position in that list. `also` holds the
+ * passages that belong with it, such as the rows of a captioned table or the first paragraph of a section.
+ */
+export interface Target { passage: number; item?: number; also?: number[] }
 
 /** By arXiv's element ID. */
 export type Targets = Record<string, Target>;

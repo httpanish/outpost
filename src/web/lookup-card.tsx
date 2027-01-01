@@ -1,31 +1,57 @@
-import { useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
-import { runsText, type ReaderPage, type Run } from '../shared/reader.ts';
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { runsText, type FigureState, type Passage, type ReaderPage, type Run } from '../shared/reader.ts';
 import { ARXIV_NUMBER } from '../shared/types.ts';
-import { Runs, targetOf } from './passages.tsx';
+import { PlainPassage, Runs, targetOf } from './passages.tsx';
 
 /** The number needs one of these before it, because parts of other identifiers look the same. */
 const CITED_ARXIV = new RegExp(
   String.raw`(?:arxiv(?:\.org\/(?:abs|html|pdf)\/|\s+preprint|\s*[:.])?\s*|(?<![\w/])abs\/|external links:(?:\s*\w+,)*\s*)(${ARXIV_NUMBER})(?!\d)`, 'i',
 );
 
-/** An open card: the mention it was opened from, and where that was on the screen. */
-export interface OpenLookup { entry: Run[]; mention: HTMLElement; rect: DOMRect }
+/** An open card: what it shows, the mention it was opened from, and where that was on the screen. */
+export interface OpenLookup {
+  name: string;
+  /** One reference, or else the passages to show. */
+  entry: Run[] | null;
+  passages: Passage[];
+  mention: HTMLElement;
+  rect: DOMRect;
+}
 
-/** The reference a mention leads to, or null. */
+/** What a mention leads to, or null. */
 export function openLookup(page: ReaderPage, mention: HTMLElement): OpenLookup | null {
   const target = targetOf(page.targets, mention.dataset.mention!);
-  const passage = target && page.passages[target.passage];
-  const entry = passage?.kind === 'list' && target?.item !== undefined ? passage.items[target.item] : undefined;
-  return entry ? { entry, mention, rect: mention.getBoundingClientRect() } : null;
+  const first = target && page.passages[target.passage];
+  if (!target || !first) return null;
+  const openedFrom = { mention, rect: mention.getBoundingClientRect() };
+  if (target.item !== undefined) {
+    const entry = first.kind === 'list' ? first.items[target.item] : undefined;
+    return entry ? { name: 'Reference', entry, passages: [], ...openedFrom } : null;
+  }
+  const passages = [first, ...(target.also ?? []).flatMap((at) => page.passages[at] ?? [])];
+  return { name: nameOf(passages), entry: null, passages, ...openedFrom };
+}
+
+/** The card's name for screen readers. An algorithm arrives as a figure with only a caption. */
+function nameOf([first, ...rest]: Passage[]): string {
+  switch (first!.kind) {
+    case 'equation': return 'Equation';
+    case 'heading': return 'Section';
+    case 'table': return 'Table';
+    case 'figure': return first!.images.length || first!.missing ? 'Figure' : rest.length ? 'Table' : 'Passage';
+    default: return 'Passage';
+  }
 }
 
 /** Shows something already in the paper beside its mention. It is not modal, so the paper can still be read. */
-export function LookupCard({ lookup, onClose }: {
+export function LookupCard({ lookup, figures, figureUrl, onClose }: {
   lookup: OpenLookup;
+  figures: FigureState[];
+  figureUrl: (index: number) => string;
   /** `clicked` means a click elsewhere closed it, which may have given another control the focus. */
   onClose: (clicked?: 'clicked') => void;
 }) {
-  const { entry, mention, rect } = lookup;
+  const { name, entry, passages, mention, rect } = lookup;
   const card = useRef<HTMLDivElement>(null);
 
   useEffect(() => card.current!.focus({ preventScroll: true }), [mention]);
@@ -55,7 +81,7 @@ export function LookupCard({ lookup, onClose }: {
   }, [onClose]);
 
   // Only the checked number is used, never an address in the paper.
-  const number = CITED_ARXIV.exec(runsText(entry))?.[1];
+  const number = entry && CITED_ARXIV.exec(runsText(entry))?.[1];
   const below = rect.bottom < innerHeight / 2;
   // Variables, so the narrow layout can ignore them.
   const place = {
@@ -65,9 +91,34 @@ export function LookupCard({ lookup, onClose }: {
     '--room': `${(below ? innerHeight - rect.bottom : rect.top) - 16}px`,
   } as CSSProperties;
   return (
-    <div ref={card} className="lookup-card" role="dialog" aria-label="Reference" tabIndex={-1} style={place}>
-      <p><Runs runs={entry} /></p>
+    <div ref={card} className={`lookup-card${entry ? '' : ' wide'}`} role="dialog" aria-label={name} tabIndex={-1} style={place}>
+      {entry && <p><Runs runs={entry} /></p>}
+      {passages.map((passage, index) => {
+        const drawn = <PlainPassage key={index} passage={passage} figures={figures} figureUrl={figureUrl} />;
+        return passage.kind === 'table' ? <Fitted key={index}>{drawn}</Fitted> : drawn;
+      })}
       {number && <p><a href={`https://arxiv.org/abs/${number}`} target="_blank" rel="noopener noreferrer">arXiv ↗</a></p>}
     </div>
   );
+}
+
+/** Smaller than this can't be read, so a wider table scrolls instead. */
+const SMALLEST = 0.4;
+
+/** Shrinks a table to the card's width. The card closes when the window is resized, so once is enough. */
+function Fitted({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const table = box.current!.querySelector('table')!;
+    let scale = 1;
+    // Text doesn't shrink in exact proportion, so the first scale can be slightly too large.
+    for (let tries = 0; tries < 3; tries++) {
+      table.style.zoom = String(scale);
+      const spare = box.current!.clientWidth / table.getBoundingClientRect().width;
+      if (spare >= 1 || scale === SMALLEST) return;
+      scale = Math.max(SMALLEST, scale * spare * 0.995);
+    }
+    table.style.zoom = String(scale);
+  }, [children]);
+  return <div ref={box} className="fitted">{children}</div>;
 }
