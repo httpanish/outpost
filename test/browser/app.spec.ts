@@ -813,6 +813,107 @@ test('reads and notes at phone width', async ({ page, app }) => {
   expect(wide).toBe(false);
 });
 
+const citation = (page: Page, text: string) => reader(page).getByRole('button', { name: text, exact: true });
+const lookup = (page: Page) => page.getByRole('dialog', { name: 'Reference' });
+
+test('opens each citation in a card, and closes it with Escape, a click elsewhere or scrolling', async ({ page, app }) => {
+  await openReader(page, app);
+  await citation(page, '7').click();
+  await expect(lookup(page)).toContainText('[7] Alethea Power. Grokking, as in [12]. arXiv preprint arXiv:2201.02177, 2022.');
+  await expect(lookup(page).getByRole('link')).toHaveText('arXiv ↗');
+  await expect(lookup(page).getByRole('link')).toHaveAttribute('href', 'https://arxiv.org/abs/2201.02177');
+  await expect(lookup(page).getByRole('button')).toHaveCount(0);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/citation.png` });
+  await citation(page, '12').click();
+  await expect(lookup(page)).toHaveCount(1);
+  await expect(lookup(page)).toContainText('[12] Ada Lovelace. Notes on the Engine.');
+  await expect(lookup(page).getByRole('link')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(lookup(page)).toHaveCount(0);
+  await expect(citation(page, '12')).toBeFocused();
+  await citation(page, '20').click();
+  await expect(lookup(page).getByRole('link')).toHaveAttribute('href', 'https://arxiv.org/abs/2309.17179');
+
+  await citation(page, 'Power et al.').click();
+  await lookup(page).getByText('Alethea Power').click();
+  await expect(lookup(page)).toBeVisible();
+  await reader(page).click({ position: { x: 20, y: 20 } });
+  await expect(lookup(page)).toHaveCount(0);
+  await expect(citation(page, 'Power et al.')).toBeFocused();
+
+  await citation(page, '7').click();
+  await expect(lookup(page)).toBeVisible();
+  await reader(page).hover({ position: { x: 20, y: 20 } });
+  await page.mouse.wheel(0, -200);
+  await expect(lookup(page)).toHaveCount(0);
+  await expect(citation(page, '7')).toBeFocused();
+});
+
+test('leaves a mention that leads nowhere as plain text', async ({ page, app }) => {
+  await openReader(page, app);
+  const paragraph = reader(page).getByRole('paragraph').filter({ hasText: 'Others saw this early' });
+  await expect(paragraph).toContainText('Lost: 99, odd, elsewhere.');
+  await expect(paragraph.getByRole('button')).toHaveText(['7', '12', 'Power et al.', '20']);
+  await expect(reader(page).getByRole('link')).toHaveCount(0);
+});
+
+test('opens and closes a citation by keyboard alone', async ({ page, app }) => {
+  await openReader(page, app);
+  await reader(page).focus();
+  await page.keyboard.press('Tab');
+  await expect(citation(page, '7')).toBeFocused();
+  for (const key of ['Enter', 'Space']) {
+    await page.keyboard.press(key);
+    await expect(lookup(page)).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(lookup(page).getByRole('link', { name: 'arXiv ↗' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(lookup(page)).toHaveCount(0);
+    await expect(citation(page, '7')).toBeFocused();
+  }
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Shift+Tab');
+  await expect(lookup(page)).not.toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(citation(page, '7')).toBeFocused();
+});
+
+test('opens a citation inside a highlight, whose other words still show the note', async ({ page, app }) => {
+  await openReader(page, app);
+  const write = await fetch(`${app.server.url}/api/papers/2501.00001v2/notes`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ passage: 15, start: 7, end: 31, text: '' }),
+  });
+  expect(((await write.json()) as { quote: string }).quote).toBe('saw this early [7, 12], ');
+  await expect(notesPane(page)).toContainText('Notes · 1');
+  await citation(page, '12').click();
+  await expect(lookup(page)).toContainText('Ada Lovelace');
+  await expect(notesPane(page).locator('.note-card.focused')).toHaveCount(0);
+  await reader(page).locator('mark.highlight').first().click();
+  await expect(lookup(page)).toHaveCount(0);
+  await expect(notesPane(page).locator('.note-card.focused')).toHaveCount(1);
+});
+
+test('notes a quote that holds a citation', async ({ page, app }) => {
+  await openReader(page, app);
+  await select(page, 'early [', '], and');
+  await expect(lookup(page)).toHaveCount(0);
+  await bar(page).getByRole('button', { name: '+ Note' }).click();
+  await notesPane(page).getByRole('button', { name: 'Save' }).click();
+  await expect(notesPane(page).locator('.note-quote')).toHaveText('early [7, 12], and');
+});
+
+test('shows a citation card across the bottom of a narrow screen', async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.goto(app.server.url);
+  await page.getByRole('link', { name: /Scout/ }).click();
+  await openReader(page, app);
+  await citation(page, '7').click();
+  await expect(lookup(page)).toBeVisible();
+  const box = (await lookup(page).boundingBox())!;
+  expect([box.x, box.width, box.y + box.height]).toEqual([0, 390, 760]);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/citation-narrow.png` });
+});
+
 test('lists saved papers and reads one without a bot', async ({ page, app }) => {
   const papers = page.getByRole('region', { name: 'Papers' });
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Papers' }).click();

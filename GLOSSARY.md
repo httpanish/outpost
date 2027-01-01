@@ -15,6 +15,13 @@ _Avoid_: Comment, annotation
 **Highlight**:
 A note with no words of its own, only the quote.
 
+**Mention**:
+Words in a passage that point to something else in the same paper, such as the "12" in "[12]". A mention of a reference is a citation.
+_Avoid_: Link, cross-reference
+
+**Target**:
+Where a mention leads: a passage, or one entry in the reference list. A mention without one is plain text.
+
 **Lookup**:
 Something already in the paper, shown without leaving the passage being read: a reference, an equation, a figure or a definition.
 _Avoid_: Preview, tooltip

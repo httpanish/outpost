@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NOTE_LIMITS, passageText, sectionOf, type PlacedNote, type ReaderPage } from '../shared/reader.ts';
 import { paperId, type Bot } from '../shared/types.ts';
 import { BackIcon } from './icons.tsx';
+import { LookupCard, openLookup, type OpenLookup } from './lookup-card.tsx';
 import { NotesPane, quoteLine, type DraftNote } from './notes-pane.tsx';
 import { PassageView, readSelection, type Mark, type Selected } from './passages.tsx';
 import { PdfView } from './pdf-view.tsx';
@@ -76,6 +77,7 @@ function Loaded({ bot, feed, page }: { bot: Bot | null; feed: ReaderFeed; page: 
   const [view, setView] = useState<'text' | 'pdf'>(page.paper.abstractOnly ? 'pdf' : 'text');
   const [draft, setDraft] = useState<DraftNote | null>(null);
   const [selected, setSelected] = useState<{ at: Selected | 'across'; top: number; left: number } | null>(null);
+  const [lookup, setLookup] = useState<OpenLookup | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
   const [codeOpen, setCodeOpen] = useState(() => remembered(CODE_OPEN));
@@ -126,6 +128,7 @@ function Loaded({ bot, feed, page }: { bot: Bot | null; feed: ReaderFeed; page: 
     if (!box) return;
     const at = readSelection(box);
     if (!at) return setSelected(null);
+    setLookup(null);
     const rect = getSelection()!.getRangeAt(0).getBoundingClientRect();
     setSelected({ at, top: Math.min(rect.bottom + 8, innerHeight - 56), left: Math.max(8, Math.min(rect.left, innerWidth - 300)) });
   }
@@ -134,6 +137,27 @@ function Loaded({ bot, feed, page }: { bot: Bot | null; feed: ReaderFeed; page: 
     document.addEventListener('selectionchange', cleared);
     return () => document.removeEventListener('selectionchange', cleared);
   }, []);
+
+  const closeLookup = useCallback((how?: 'clicked') => {
+    setLookup(null);
+    // A click on another control leaves the focus there.
+    const active = document.activeElement;
+    if (how === 'clicked' && active && active !== document.body && active !== paperBox.current) return;
+    lookup?.mention.focus({ preventScroll: true });
+  }, [lookup]);
+  /** Figures loading above can also send a scroll event, and a late one can follow the focus. Neither moves the mention. */
+  function scrolled() {
+    setSelected(null);
+    if (lookup && Math.abs(lookup.mention.getBoundingClientRect().top - lookup.rect.top) > 1) closeLookup();
+  }
+  /** Opens the card of the mention at `element`, or closes it if it is open. Returns false if there is no mention. */
+  function toggleLookup(element: Element): boolean {
+    const mention = element.closest<HTMLElement>('[data-mention]');
+    if (!mention) return false;
+    if (lookup?.mention === mention) closeLookup();
+    else setLookup(openLookup(page, mention));
+    return true;
+  }
 
   const choice = selected && selected.at !== 'across' ? selected.at : null;
   const quote = choice ? texts[choice.passage]!.slice(choice.start, choice.end) : '';
@@ -213,16 +237,20 @@ function Loaded({ bot, feed, page }: { bot: Bot | null; feed: ReaderFeed; page: 
           </nav>
         )}
         <div className="reader-paper" ref={paperBox} role="region" aria-label="Paper" tabIndex={0}
-          onMouseUp={checkSelection} onKeyUp={checkSelection} onScroll={() => setSelected(null)}
+          onMouseUp={checkSelection} onKeyUp={checkSelection} onScroll={scrolled}
+          onKeyDown={(event) => {
+            if ((event.key === 'Enter' || event.key === ' ') && toggleLookup(event.target as Element)) event.preventDefault();
+          }}
           onClick={(event) => {
+            if (!getSelection()?.isCollapsed || toggleLookup(event.target as Element)) return;
             const note = (event.target as Element).closest<HTMLElement>('[data-note]')?.dataset.note;
-            if (note && getSelection()?.isCollapsed) { setFocused(note); setNarrowPane('notes'); }
+            if (note) { setFocused(note); setNarrowPane('notes'); }
           }}>
           {view === 'pdf' ? <PdfView feed={feed} paper={paper} /> : (
             <article className="paper-text">
               {page.passages.map((passage, index) => (
                 <PassageView key={index} passage={passage} index={index} marks={marks.get(index) ?? []} flash={flash}
-                  figures={page.figures} figureUrl={feed.figureUrl} />
+                  targets={page.targets} figures={page.figures} figureUrl={feed.figureUrl} />
               ))}
               {paper.abstractOnly && (
                 <p className="hint reader-note">Only the abstract can be read here. The original PDF has the full paper.</p>
@@ -239,6 +267,7 @@ function Loaded({ bot, feed, page }: { bot: Bot | null; feed: ReaderFeed; page: 
         </aside>
         {notesPane}
       </div>
+      {lookup && view === 'text' && <LookupCard lookup={lookup} onClose={closeLookup} />}
       {selected && view === 'text' && (
         <div className="selection-bar" role="toolbar" aria-label="Selected text" style={{ top: selected.top, left: selected.left }}
           onMouseDown={(event) => event.preventDefault()}>

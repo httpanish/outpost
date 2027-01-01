@@ -1,5 +1,5 @@
 import { parseDocument } from 'htmlparser2';
-import { runsText, type Passage, type Run } from '../shared/reader.ts';
+import { runsText, type Passage, type Run, type Targets } from '../shared/reader.ts';
 import type { Paper, Section } from '../shared/types.ts';
 
 /** The parts of a parsed page this file needs. */
@@ -123,6 +123,8 @@ export const FIGURE_NAME = /^(?:[\w-]+\/){0,4}[\w.-]{1,100}\.(?:png|jpe?g|gif|we
 
 export interface ReadPassages {
   passages: Passage[];
+  /** Where the paper's mentions lead. Only references have targets so far. */
+  targets: Targets;
   /** Figure names, in the order they first appear. */
   figures: string[];
 }
@@ -130,7 +132,7 @@ export interface ReadPassages {
 /** Splits an arXiv web page into the passages the reader shows, keeping arXiv's element IDs. */
 export function readPassages(html: string, paperId: string): ReadPassages {
   const article = find(parseDocument(html), (node) => hasClass(node, 'ltx_document'));
-  const found: ReadPassages = { passages: [], figures: [] };
+  const found: ReadPassages = { passages: [], targets: {}, figures: [] };
   if (article) blocks(article, { ...found, paperId, id: null });
   return found;
 }
@@ -176,8 +178,13 @@ function blocks(node: Node, walk: Walk): void {
     return;
   }
   if (name === 'ul' || name === 'ol') {
-    const items = (node.children ?? []).filter((child) => child.name === 'li').map((item) => inline(item)).filter((runs) => runs.length);
-    if (items.length) add({ kind: 'list', id, items });
+    const items = (node.children ?? []).filter((child) => child.name === 'li')
+      .map((item) => ({ item, runs: inline(item) })).filter(({ runs }) => runs.length);
+    for (const [index, { item }] of items.entries()) {
+      const entry = hasClass(item, 'ltx_bibitem') && item.attribs?.id;
+      if (entry) walk.targets[entry] = { passage: walk.passages.length, item: index };
+    }
+    if (items.length) add({ kind: 'list', id, items: items.map(({ runs }) => runs) });
     return;
   }
   if (name === 'pre' || hasClass(node, 'ltx_listing')) {
@@ -233,12 +240,15 @@ const texOf = (node: Node) => node.attribs?.alttext ?? '';
 /** The text inside a block, as runs, with spacing tidied the way section text is. */
 function inline(node: Node): Run[] {
   const runs: Run[] = [];
-  for (const child of node.children ?? []) collectRuns(child, runs, undefined);
+  for (const child of node.children ?? []) collectRuns(child, runs, {});
   return tidyRuns(runs);
 }
 
-function collectRuns(node: Node, runs: Run[], style: 'em' | 'strong' | undefined): void {
-  if (node.type === 'text') return void runs.push({ text: node.data!, ...(style ? { style } : {}) });
+/** What the text inside a node takes from the nodes around it. */
+type Inherited = Pick<Extract<Run, { text: string }>, 'style' | 'to'>;
+
+function collectRuns(node: Node, runs: Run[], inherited: Inherited): void {
+  if (node.type === 'text') return void runs.push({ text: node.data!, ...inherited });
   const name = node.name ?? '';
   if (SKIPPED_TAGS.has(name) || SKIPPED_CLASSES.some((skipped) => hasClass(node, skipped))) return;
   if (name === 'math') {
@@ -250,10 +260,12 @@ function collectRuns(node: Node, runs: Run[], style: 'em' | 'strong' | undefined
   const own = name === 'em' || name === 'i' || hasClass(node, 'ltx_emph') || hasClass(node, 'ltx_font_italic')
     ? 'em'
     : name === 'b' || name === 'strong' || hasClass(node, 'ltx_font_bold') ? 'strong' : undefined;
-  for (const child of node.children ?? []) collectRuns(child, runs, own ?? style);
+  const to = name === 'a' ? /^#(.+)$/.exec(node.attribs?.href ?? '')?.[1] : undefined;
+  const inside: Inherited = { ...inherited, ...(own ? { style: own } : {}), ...(to ? { to } : {}) };
+  for (const child of node.children ?? []) collectRuns(child, runs, inside);
 }
 
-/** Collapses spaces across runs, trims the ends and joins neighbours of the same style. */
+/** Collapses spaces across runs, trims the ends and joins neighbours that look and lead the same. */
 function tidyRuns(runs: Run[]): Run[] {
   const tidy: Run[] = [];
   let afterSpace = true;
@@ -268,7 +280,7 @@ function tidyRuns(runs: Run[]): Run[] {
     if (!text) continue;
     afterSpace = text.endsWith(' ');
     const last = tidy.at(-1);
-    if (last && 'text' in last && last.style === run.style) last.text += text;
+    if (last && 'text' in last && last.style === run.style && last.to === run.to) last.text += text;
     else tidy.push({ ...run, text });
   }
   while (tidy.length) {

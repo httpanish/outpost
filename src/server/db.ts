@@ -4,6 +4,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { Note, Passage, SavedPaper } from '../shared/reader.ts';
 import type { Bot, BotFields, Message, MessagePage, Paper, PaperStatus, Part } from '../shared/types.ts';
 import { messageText } from '../shared/types.ts';
+import type { ReadPassages } from './paper-text.ts';
 
 /** Each entry moves the database forward one version. Never edit one that has shipped. */
 const MIGRATIONS = [
@@ -84,6 +85,7 @@ const MIGRATIONS = [
   );
   CREATE INDEX notes_by_paper ON notes(arxiv_id, created_at);
   `,
+  'ALTER TABLE papers ADD COLUMN targets TEXT;',
 ];
 
 export interface Conversation {
@@ -92,8 +94,7 @@ export interface Conversation {
 }
 export type StoredBot = Omit<Bot, 'replying'>;
 /** A paper as it arrives from arXiv. Papers saved before the reader have no passages yet. */
-export type NewPaper = Omit<Paper, 'abstractOnly'> & Partial<ReaderText>;
-export interface ReaderText { passages: Passage[]; figures: string[] }
+export type NewPaper = Omit<Paper, 'abstractOnly'> & Partial<ReadPassages>;
 export interface PaperVersion { arxivId: string; version: number }
 type Row = Record<string, unknown>;
 
@@ -257,11 +258,11 @@ export class Database {
   addPaperTo(conversationId: string, paper: NewPaper): Paper {
     return this.transaction(() => {
       this.run(
-        `INSERT OR IGNORE INTO papers (id, arxiv_id, version, title, authors, abstract, sections, passages, figures, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO papers (id, arxiv_id, version, title, authors, abstract, sections, passages, targets, figures, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         randomUUID(), paper.arxivId, paper.version, paper.title, JSON.stringify(paper.authors), paper.abstract,
         JSON.stringify(paper.sections), paper.passages ? JSON.stringify(paper.passages) : null,
-        paper.figures ? JSON.stringify(paper.figures) : null, Date.now(),
+        paper.targets ? JSON.stringify(paper.targets) : null, paper.figures ? JSON.stringify(paper.figures) : null, Date.now(),
       );
       this.run(
         `INSERT OR IGNORE INTO conversation_papers (conversation_id, paper_id, added_at)
@@ -272,21 +273,22 @@ export class Database {
     });
   }
 
-  /** Null passages for a paper saved before the reader. Null altogether if the paper isn't saved. */
-  readerText(arxivId: string, version: number): { passages: Passage[] | null; figures: string[] } | null {
-    const row = this.get('SELECT passages, figures FROM papers WHERE arxiv_id = ? AND version = ?', arxivId, version);
+  /** Null passages for a paper saved before the reader, and no targets for one saved before mentions. Null altogether if the paper isn't saved. */
+  readerText(arxivId: string, version: number): Omit<ReadPassages, 'passages'> & { passages: Passage[] | null } | null {
+    const row = this.get('SELECT passages, targets, figures FROM papers WHERE arxiv_id = ? AND version = ?', arxivId, version);
     if (!row) return null;
     return {
       passages: row.passages === null ? null : JSON.parse(row.passages as string),
+      targets: row.targets === null ? {} : JSON.parse(row.targets as string),
       figures: row.figures === null ? [] : JSON.parse(row.figures as string),
     };
   }
 
   /** Returns false, saving nothing, if the paper was deleted meanwhile. */
-  saveReaderText({ arxivId, version }: PaperVersion, text: ReaderText): boolean {
+  saveReaderText({ arxivId, version }: PaperVersion, text: ReadPassages): boolean {
     if (!this.findPaper(arxivId, version)) return false;
-    this.run('UPDATE papers SET passages = ?, figures = ? WHERE arxiv_id = ? AND version = ?',
-      JSON.stringify(text.passages), JSON.stringify(text.figures), arxivId, version);
+    this.run('UPDATE papers SET passages = ?, targets = ?, figures = ? WHERE arxiv_id = ? AND version = ?',
+      JSON.stringify(text.passages), JSON.stringify(text.targets), JSON.stringify(text.figures), arxivId, version);
     return true;
   }
 

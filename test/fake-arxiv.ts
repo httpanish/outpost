@@ -23,7 +23,19 @@ export const READER_BODY = (filter = 'The slow component of the gradient is resp
   <div class="ltx_listing ltx_lstlisting"><div class="ltx_listing_data"><a href="data:text/plain;base64,eA==">⬇</a></div><div class="ltx_listingline">def&nbsp;f(x):</div><div class="ltx_listingline">&nbsp;&nbsp;return&nbsp;x</div></div>
   <section id="S2.SS0.SSS0.Px1" class="ltx_paragraph"><h5 class="ltx_title">Training details.</h5>
     <div id="S2.SS0.SSS0.Px1.p1" class="ltx_para"><p class="ltx_p">We train once.</p></div></section>
-</section>`;
+</section>
+<section id="S3" class="ltx_section"><h2 class="ltx_title"><span class="ltx_tag">3 </span>Related work</h2>
+  <div id="S3.p1" class="ltx_para"><p class="ltx_p">Others saw this early <cite class="ltx_cite">[<a href="#bib.bib7" title="" class="ltx_ref">7</a>, <a href="#bib.bib12" title="" class="ltx_ref">12</a>]</cite>, and <cite class="ltx_cite"><a href="#bib.bib7" title="" class="ltx_ref">Power <em class="ltx_emph">et al.</em></a></cite> named it.
+    Lost: <span class="ltx_ref ltx_missing_label ltx_ref_self"></span><cite class="ltx_cite"><a href="#bib.bib99" class="ltx_ref">99</a></cite>, <a href="#constructor" class="ltx_ref">odd</a>, <a href="https://example.com/#bib.bib7" class="ltx_ref">elsewhere</a>. See <a href="#bib.bib20" class="ltx_ref">20</a>.</p></div></section>
+<section id="bib" class="ltx_bibliography"><h2 class="ltx_title ltx_title_bibliography">References</h2>
+  <ul class="ltx_biblist">
+    <li id="bib.bib3" class="ltx_bibitem"></li>
+    <li id="bib.bib7" class="ltx_bibitem"><span class="ltx_tag ltx_tag_bibitem">[7]</span>
+      <span class="ltx_bibblock">Alethea Power. Grokking, as in <a href="#bib.bib12" class="ltx_ref">[12]</a>.</span> <span class="ltx_bibblock"><em class="ltx_emph">arXiv preprint</em> <a href="https://example.com/evil" class="ltx_ref">arXiv:2201.02177</a>, 2022.</span></li>
+    <li id="bib.bib12" class="ltx_bibitem"><span class="ltx_tag ltx_tag_bibitem">[12]</span>
+      <span class="ltx_bibblock">Ada Lovelace. Notes on the Engine. 1843. <a href="https://example.com/abs/2201.02177" class="ltx_ref">Online</a>.</span></li>
+    <li id="bib.bib20" class="ltx_bibitem"><span class="ltx_bibblock">Xidong Feng. Tree search. 2024.</span> <span class="ltx_bibblock">External Links: <a href="https://example.com/evil" class="ltx_ref">2309.17179</a>, <a href="https://example.com/evil" class="ltx_ref">Link</a>.</span></li>
+  </ul></section>`;
 
 /** Vector figures: one as its own file, and one drawn straight into the page. */
 const VECTOR_BODY = () => `

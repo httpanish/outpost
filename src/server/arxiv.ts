@@ -67,7 +67,7 @@ export class Arxiv {
 
   /** Empty when arXiv has no readable web version. */
   async read(paper: Pick<Metadata, 'arxivId' | 'version'>, signal: AbortSignal): Promise<{ sections: Section[] } & ReadPassages> {
-    const empty = { sections: [], passages: [], figures: [] };
+    const empty = { sections: [], passages: [], targets: {}, figures: [] };
     const page = await this.text(`https://arxiv.org/html/${paperId(paper)}`, signal);
     if (page === null) return empty;
     let sections: Section[];
@@ -81,7 +81,7 @@ export class Arxiv {
     try {
       return { sections, ...readPassages(page, paperId(paper)) };
     } catch {
-      return { sections, passages: [], figures: [] }; // Bots can still read it. The reader offers the PDF.
+      return { sections, passages: [], targets: {}, figures: [] }; // Bots can still read it. The reader offers the PDF.
     }
   }
 
