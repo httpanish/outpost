@@ -119,7 +119,7 @@ function find(node: Node, test: (node: Node) => boolean): Node | null {
 }
 
 /** A figure's path under the paper's web folder. Folders are allowed, but no `..` and nothing that needs escaping. */
-export const FIGURE_NAME = /^(?:[\w-]+\/){0,4}[\w.-]{1,100}\.(?:png|jpe?g|gif|webp)$/i;
+export const FIGURE_NAME = /^(?:[\w-]+\/){0,4}[\w.-]{1,100}\.(?:png|jpe?g|gif|webp|svg)$/i;
 
 export interface ReadPassages {
   passages: Passage[];
@@ -165,9 +165,11 @@ function blocks(node: Node, walk: Walk): void {
   }
   if (name === 'table' && hasClass(node, 'ltx_tabular')) return add(table(node, id));
   if (name === 'figure') {
-    const images = findAll(node, (one) => one.name === 'img').flatMap((image) => figure(image.attribs?.src ?? '', walk));
+    // arXiv embeds vector figures as objects, and draws some others straight into the page.
+    const pictures = findAll(node, (one) => one.name === 'img' || one.name === 'object' || hasClass(one, 'ltx_picture'));
+    const images = pictures.flatMap((picture) => figure(picture.attribs?.[picture.name === 'object' ? 'data' : 'src'] ?? '', walk));
     const caption = node.children?.find((child) => child.name === 'figcaption') ?? find(node, (one) => one.name === 'figcaption');
-    add({ kind: 'figure', id, images, caption: caption ? inline(caption) : [] });
+    add({ kind: 'figure', id, images, caption: caption ? inline(caption) : [], ...(pictures.length && !images.length ? { missing: true as const } : {}) });
     for (const tabular of findAll(node, (one) => one.name === 'table' && hasClass(one, 'ltx_tabular'))) {
       add(table(tabular, tabular.attribs?.id ?? id));
     }

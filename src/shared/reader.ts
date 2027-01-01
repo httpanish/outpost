@@ -14,8 +14,8 @@ export type Passage =
   | { kind: 'paragraph'; id: string | null; runs: Run[] }
   | { kind: 'equation'; id: string | null; tex: string }
   | { kind: 'table'; id: string | null; rows: Run[][][] }
-  /** `images` are positions in the paper's figure list. */
-  | { kind: 'figure'; id: string | null; images: number[]; caption: Run[] }
+  /** `images` are positions in the paper's figure list. `missing` marks a figure whose pictures can't be shown. */
+  | { kind: 'figure'; id: string | null; images: number[]; caption: Run[]; missing?: true }
   | { kind: 'list'; id: string | null; items: Run[][] }
   | { kind: 'listing'; id: string | null; code: string };
 
@@ -95,6 +95,17 @@ export interface PlacedNote extends Note {
   place: Place | null;
   /** The version it was written on is saved, so it can be shown there. */
   originalSaved: boolean;
+}
+
+/** A row on the Papers page: one arXiv number, at its newest saved version. */
+export interface SavedPaper {
+  arxivId: string;
+  version: number;
+  title: string;
+  authors: string[];
+  notes: number;
+  /** Bots whose current chat has any version of it. */
+  bots: { id: string; name: string }[];
 }
 
 /** The abstract's passage ID, the same on every paper. */

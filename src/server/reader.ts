@@ -1,7 +1,7 @@
 import { CONTEXT, findNote } from '../shared/anchor.ts';
 import {
   ABSTRACT_ID, abstractRuns, NOTE_LIMITS, passageText, sectionOf,
-  type FigureState, type Note, type Passage, type PlacedNote, type ReaderPage,
+  type FigureState, type Note, type Passage, type PlacedNote, type ReaderPage, type SavedPaper,
 } from '../shared/reader.ts';
 import { paperId, readPaperId, type Paper, type ServerEvent } from '../shared/types.ts';
 import type { NotesOnPaper } from '../engine/index.ts';
@@ -36,6 +36,10 @@ export class Reader {
     private log: (message: string) => void,
     private signal: AbortSignal,
   ) {}
+
+  saved(): SavedPaper[] {
+    return this.db.savedPapers();
+  }
 
   async page(ref: string): Promise<ReaderPage> {
     const paper = this.paper(ref);

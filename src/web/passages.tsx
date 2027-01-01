@@ -73,6 +73,7 @@ export function PassageView({ passage, index, marks, flash, figures, figureUrl }
           {passage.images.map((image) => (
             <Figure key={image} state={figures[image] ?? 'missing'} url={figureUrl(image)} caption={caption} />
           ))}
+          {passage.missing && <Figure state="missing" url="" caption={caption} />}
           {passage.caption.length > 0 && <figcaption>{runs(passage.caption, 0, drawing)}</figcaption>}
         </figure>
       );

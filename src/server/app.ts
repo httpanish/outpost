@@ -5,7 +5,7 @@ import type { Engine } from '../engine/index.ts';
 import { NOTE_LIMITS } from '../shared/reader.ts';
 import { COLOURS, LIMITS, SHAPES, type Status } from '../shared/types.ts';
 import { RequestError, type Chats } from './chats.ts';
-import { PDF_POLICY } from './security.ts';
+import { FIGURE_POLICY, PDF_POLICY } from './security.ts';
 import type { EventHub } from './events.ts';
 import type { Reader } from './reader.ts';
 import type { StaticFiles } from './static.ts';
@@ -120,6 +120,7 @@ export function createApp({ chats, reader, engine, events, files, dataFolder, lo
   });
 
   // A paper is named by its arXiv number and version, such as 2405.20233v2. Older numbers hold an encoded slash.
+  api.get('/papers', (c) => c.json(reader.saved()));
   api.get('/papers/:paper/reader', async (c) => c.json(await reader.page(c.req.param('paper'))));
   api.get('/papers/:paper/notes', async (c) => c.json(await reader.notes(c.req.param('paper'))));
   api.post('/papers/:paper/notes', async (c) => c.json(await reader.addNote(c.req.param('paper'), await body(c, newNote)), 201));
@@ -149,7 +150,9 @@ export function createApp({ chats, reader, engine, events, files, dataFolder, lo
     const index = z.coerce.number().int().nonnegative().safeParse(c.req.param('index'));
     if (!index.success) throw new RequestError(404, 'not_found', 'That figure is not available.');
     const { bytes, type } = await reader.figure(c.req.param('paper'), index.data);
-    return new Response(new Uint8Array(bytes), { headers: { 'content-type': type, 'cache-control': 'private, max-age=86400' } });
+    return new Response(new Uint8Array(bytes), {
+      headers: { 'content-type': type, 'content-security-policy': FIGURE_POLICY, 'cache-control': 'private, max-age=86400' },
+    });
   });
 
   app.route('/api', api);

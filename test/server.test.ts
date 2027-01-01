@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startServer, type RunningServer } from '../src/server/server.ts';
 import { messageText, type Bot, type Message, type ChatPage, type PaperStatus, type ServerEvent } from '../src/shared/types.ts';
 import { Arxiv } from '../src/server/arxiv.ts';
-import { passageText, type Note, type Passage, type PlacedNote, type ReaderPage } from '../src/shared/reader.ts';
+import { passageText, type Note, type Passage, type PlacedNote, type ReaderPage, type SavedPaper } from '../src/shared/reader.ts';
 import { OpenAlex } from '../src/server/openalex.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { Library } from '../src/engine/index.ts';
@@ -963,6 +963,20 @@ describe('reader', () => {
     expect((await fetch(`${app.server.url}/api/papers/${REF}/figures/1`)).status).toBe(404);
   });
 
+  it('shows vector figures, which can run nothing, and marks drawings it cannot show', async () => {
+    const app = await boot();
+    const ref = '2501.00002v1';
+    await add(app, (await scout(app)).id, 'https://arxiv.org/abs/2501.00002');
+    expect((await page(app, ref)).body.passages.slice(-2)).toMatchObject([
+      { kind: 'figure', id: 'S1.F1', images: [0] }, { kind: 'figure', id: 'S1.F2', images: [], missing: true },
+    ]);
+    await vi.waitFor(async () => expect((await page(app, ref)).body.figures).toEqual(['ready']));
+    expect(app.arxiv.requests.at(-1)).toBe('https://arxiv.org/html/2501.00002v1/figs/plot.svg');
+    const figure = await fetch(`${app.server.url}/api/papers/${ref}/figures/0`);
+    expect(figure.headers.get('content-type')).toBe('image/svg+xml');
+    expect(figure.headers.get('content-security-policy')).toMatch(/^default-src 'none';.*sandbox$/);
+  });
+
   it('marks a figure that could not be fetched', async () => {
     const { app } = await ready();
     app.arxiv.brokenFigures.add('curve.png');
@@ -1082,6 +1096,25 @@ describe('reader', () => {
     expect(existsSync(join(app.dataFolder, 'papers', REF))).toBe(true);
   });
 
+  it('lists saved papers once each, noted first, with the bots that have them', async () => {
+    const { app, id } = await ready();
+    const other = (await app.call<Bot>('POST', '/bots', newBot)).body;
+    await add(app, other.id, 'https://arxiv.org/abs/2405.20233');
+    await add(app, other.id, 'https://arxiv.org/abs/2501.00001v1');
+    const list = async () => (await app.call<SavedPaper[]>('GET', '/papers')).body;
+    expect(await list()).toEqual([
+      { arxivId: '2501.00001', version: 2, title: 'Reading Test: A paper to read', authors: expect.any(Array), notes: 0,
+        bots: [{ id, name: 'Scout' }, { id: other.id, name: other.name }] },
+      { arxivId: '2405.20233', version: 2, title: 'Grokfast: Accelerated Grokking', authors: expect.any(Array), notes: 0,
+        bots: [{ id: other.id, name: other.name }] },
+    ]);
+    await note(app, { passage: 0, start: 0, end: 8, text: '' }, '2405.20233v2');
+    await note(app, { passage: 0, start: 0, end: 8, text: '' }, '2405.20233v2');
+    expect((await list()).map((paper) => [paper.arxivId, paper.notes])).toEqual([['2405.20233', 2], ['2501.00001', 0]]);
+    await app.call('DELETE', `/bots/${other.id}`);
+    expect((await list()).map((paper) => [paper.arxivId, paper.bots])).toEqual([['2405.20233', []], ['2501.00001', [{ id, name: 'Scout' }]]]);
+  });
+
   it('downloads the original PDF once and serves it to frames on this site only', async () => {
     const { app } = await ready();
     expect((await fetch(`${app.server.url}/api/papers/${REF}/pdf`)).status).toBe(404);
@@ -1110,6 +1143,7 @@ describe('reader', () => {
     const app = await boot();
     // 503 when the screen hasn't been built, as in a fresh checkout. Either way it is the screen, not a missing file.
     expect((await fetch(`${app.server.url}/bots/abc/papers/2501.00001v2`)).status).not.toBe(404);
+    expect((await fetch(`${app.server.url}/papers/2501.00001v2`)).status).not.toBe(404);
     expect((await fetch(`${app.server.url}/missing.js`)).status).toBe(404);
   });
 

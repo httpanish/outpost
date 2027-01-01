@@ -1,7 +1,7 @@
 // The only file that knows about SQLite. Node still marks its SQLite module experimental.
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { Note, Passage } from '../shared/reader.ts';
+import type { Note, Passage, SavedPaper } from '../shared/reader.ts';
 import type { Bot, BotFields, Message, MessagePage, Paper, PaperStatus, Part } from '../shared/types.ts';
 import { messageText } from '../shared/types.ts';
 
@@ -292,6 +292,33 @@ export class Database {
 
   savedVersions(arxivId: string): number[] {
     return this.all('SELECT version FROM papers WHERE arxiv_id = ? ORDER BY version', arxivId).map((row) => row.version as number);
+  }
+
+  /** One row per arXiv number, at its newest saved version. Noted papers first, latest noted first, then latest added. */
+  savedPapers(): SavedPaper[] {
+    const rows = this.all(`
+      SELECT arxiv_id, version, title, authors,
+        (SELECT COUNT(*) FROM notes WHERE notes.arxiv_id = papers.arxiv_id) AS notes,
+        (SELECT MAX(rowid) FROM notes WHERE notes.arxiv_id = papers.arxiv_id) AS noted,
+        (SELECT MAX(conversation_papers.rowid) FROM conversation_papers JOIN papers AS saved ON saved.id = paper_id
+          WHERE saved.arxiv_id = papers.arxiv_id) AS added
+      FROM papers
+      WHERE version = (SELECT MAX(version) FROM papers AS saved WHERE saved.arxiv_id = papers.arxiv_id)
+      ORDER BY noted IS NULL, noted DESC, added DESC`);
+    return rows.map((row) => ({
+      arxivId: row.arxiv_id as string,
+      version: row.version as number,
+      title: row.title as string,
+      authors: JSON.parse(row.authors as string),
+      notes: row.notes as number,
+      bots: this.all(`
+        SELECT DISTINCT bots.id, bots.name, bots.created_at, bots.rowid FROM bots
+        JOIN conversations ON bot_id = bots.id AND state = 'active'
+        JOIN conversation_papers ON conversation_id = conversations.id
+        JOIN papers ON papers.id = paper_id
+        WHERE arxiv_id = ? ORDER BY bots.created_at, bots.rowid`, row.arxiv_id as string,
+      ).map((bot) => ({ id: bot.id as string, name: bot.name as string })),
+    }));
   }
 
   // Notes

@@ -4,11 +4,13 @@ export type Route =
   | { page: 'home' }
   | { page: 'settings' }
   | { page: 'bot'; id: string }
-  /** `paper` is the version read, as `paperId` writes it. */
-  | { page: 'reader'; id: string; paper: string };
+  | { page: 'papers' }
+  /** `paper` is the version read, as `paperId` writes it. `id` is the bot it was opened from, or null from the Papers page. */
+  | { page: 'reader'; id: string | null; paper: string };
 
 /** Older arXiv numbers hold a slash, so it is encoded. */
-export const readerPath = (botId: string, paper: string) => `/bots/${botId}/papers/${encodeURIComponent(paper)}`;
+export const readerPath = (botId: string | null, paper: string) =>
+  `${botId ? `/bots/${botId}` : ''}/papers/${encodeURIComponent(paper)}`;
 
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
@@ -26,10 +28,11 @@ export function useRoute(): Route {
     () => location.pathname,
   );
   if (path === '/settings') return { page: 'settings' };
-  const reader = /^\/bots\/([\w-]+)\/papers\/([^/]+)$/.exec(path);
+  if (path === '/papers') return { page: 'papers' };
+  const reader = /^(?:\/bots\/([\w-]+))?\/papers\/([^/]+)$/.exec(path);
   if (reader) {
     try {
-      return { page: 'reader', id: reader[1]!, paper: decodeURIComponent(reader[2]!) };
+      return { page: 'reader', id: reader[1] ?? null, paper: decodeURIComponent(reader[2]!) };
     } catch {
       return { page: 'home' };
     }

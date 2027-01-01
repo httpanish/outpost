@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { Bot, BotFields, ChatPage, FoundPaper, Model, PaperStatus, ServerEvent, Shape, Status } from '../shared/types.ts';
 import { api } from './api.ts';
 import { ChatFeed } from './chat-feed.ts';
+import type { SavedPaper } from '../shared/reader.ts';
 import { ReaderFeed } from './reader-data.ts';
 import { setupProblem } from './format.ts';
 
@@ -24,6 +25,9 @@ class Store {
   chatPlaces = new Map<string, { top: number; following: boolean }>();
   /** Papers that could not be added after their form was closed, by bot. */
   paperProblems = new Map<string, string>();
+  /** The Papers page's list. Null until that page is first opened. */
+  savedPapers: SavedPaper[] | null = null;
+  savedPapersFailed = false;
 
   /** By arXiv number, so every card for a paper agrees. */
   private statuses = new Map<string, PaperStatus>();
@@ -34,6 +38,7 @@ class Store {
   private version = 0;
   private frame = 0;
   private botEvents = 0;
+  private papersAsked = 0;
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -95,6 +100,24 @@ class Store {
   reopen(botId: string): void {
     const feed = this.feed(botId);
     if (feed.state !== 'loading') void feed.load();
+  }
+
+  /** Loads the Papers page's list. Later events keep it current once it has been opened. */
+  async loadPapers(): Promise<void> {
+    const asked = ++this.papersAsked;
+    try {
+      const papers = await api<SavedPaper[]>('GET', '/papers');
+      if (asked !== this.papersAsked) return;
+      [this.savedPapers, this.savedPapersFailed] = [papers, false];
+    } catch {
+      if (asked !== this.papersAsked) return;
+      this.savedPapersFailed = true;
+    }
+    this.changed();
+  }
+
+  private reloadPapers(): void {
+    if (this.savedPapers !== null || this.savedPapersFailed) void this.loadPapers();
   }
 
   async loadStatus(refresh = false): Promise<void> {
@@ -159,6 +182,7 @@ class Store {
       void this.loadBots();
       for (const feed of this.feeds.values()) void feed.load();
       for (const reader of this.readers.values()) void reader.loadNotes();
+      this.reloadPapers();
     };
     events.onmessage = (message) => this.handle(JSON.parse(message.data) as ServerEvent);
     events.onerror = () => {
@@ -183,15 +207,19 @@ class Store {
   private handle(event: ServerEvent): void {
     if (event.type === 'bot') {
       this.botEvents++;
+      const renamed = this.bots?.find((bot) => bot.id === event.bot.id)?.name !== event.bot.name;
       this.putBot(event.bot);
+      if (renamed) this.reloadPapers();
     } else if (event.type === 'bot-deleted') {
       this.botEvents++;
       this.dropBot(event.botId);
+      this.reloadPapers();
     } else if (event.type === 'paper-status') {
       this.putStatus(event.status);
       this.changed();
     } else if (event.type === 'notes') {
       for (const reader of this.readers.values()) if (reader.arxivId === event.arxivId) void reader.loadNotes();
+      this.reloadPapers();
     } else if (event.type === 'paper-figure') {
       this.readers.get(event.paper)?.setFigure(event.index, event.state);
     } else {

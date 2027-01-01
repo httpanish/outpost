@@ -36,3 +36,6 @@ export const CONTENT_POLICY = [
 
 /** For the original PDF: only Outpost may show it in a frame. */
 export const PDF_POLICY = "frame-ancestors 'self'";
+
+/** For figures from arXiv. An SVG opened by its own address is a page, so it may run and load nothing. */
+export const FIGURE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";

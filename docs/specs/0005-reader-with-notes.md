@@ -1,7 +1,7 @@
 # Spec 0005: Reader with notes
 
 Status: **built, for review**, 29 December 2026
-Follows [Spec 0004](0004-paper-search-and-status.md).
+Follows spec 0004, now ADRs [0011](../adr/0011-openalex-without-a-key.md) and [0012](../adr/0012-retraction-status-is-extra-information.md).
 
 **Problem:** a paper can only be seen through a bot. You can't read it yourself in Outpost, check a passage in the original PDF, or keep notes on it that stay attached to the right passage.
 
@@ -36,6 +36,7 @@ Follows [Spec 0004](0004-paper-search-and-status.md).
 11. As a reader, I want the bot to be able to read my notes when I ask about them.
 12. As a reader, I want deleting a bot to keep my notes.
 13. As a reader, I want papers I added before this feature to open in the reader too.
+14. As a reader, I want to find every paper I have saved, and see which ones I noted, without remembering which chat it is in.
 
 ## Decisions
 
@@ -50,12 +51,25 @@ Follows [Spec 0004](0004-paper-search-and-status.md).
 | Code pane | Built now, empty, folded by default. A later feature fills it. | The layout and its styles are settled once, and that feature only adds content |
 | Paper with no web version | Opens in the PDF view. The abstract can still be noted in the text view. | Spec 0003 already saves its abstract |
 | Several versions | Each version is read separately. Notes are found again on each. | Moving notes between versions would mean guessing |
+| Finding papers | A **Papers** page in the main navigation lists every saved paper | Notes outlive chats, so they need a way in that doesn't go through one |
 
 ## Screen
 
 ### Getting there
 
 Every paper card gets a **Read** button. It opens `/bots/:botId/papers/:paperId`, where `paperId` is the saved version. **← Scout** returns to the chat, where it was.
+
+The main navigation gets a **Papers** button, between **Bots** and **Settings**. It opens `/papers`, a list of every saved paper, beside the bot list as Settings is. Each row shows:
+
+- the title, with the arXiv number and the newest saved version;
+- the bots whose current chat has the paper, or *In no chat* when none does;
+- *3 notes* when there are any.
+
+Papers with notes come first, most recently noted first, then the rest by when they were last saved. A paper saved in several versions has one row. Clicking it opens `/papers/:paperId` at its newest saved version, and **← Papers** returns to the list.
+
+Opened from the list, the reader has no bot, so the selection bar has no **Ask** button. Everything else is the same. **Show in v1** stays on the same kind of address.
+
+With no papers, the list says *No papers yet. Add an arXiv link in a chat, and it shows here.*
 
 ### Layout
 
@@ -173,7 +187,9 @@ Papers saved before this spec have no passages. The first time one is opened in 
 ### Figures
 
 - Downloaded the first time the reader is opened, top first, through the existing arXiv queue. A paper with 20 figures takes about a minute. Closing the reader doesn't stop them.
-- arXiv gives figures as paths under the version's web folder, such as `2405.20233v2/curve.png`. A path is used only if it resolves inside `https://arxiv.org/html/<version>/` and the rest matches `^(?:[\w-]+/){0,4}[\w.-]{1,100}\.(png|jpe?g|gif|webp)$`. The address is built from the fixed host, the checked paper number and that name.
+- arXiv gives figures as paths under the version's web folder, such as `2405.20233v2/curve.png`. A path is used only if it resolves inside `https://arxiv.org/html/<version>/` and the rest matches `^(?:[\w-]+/){0,4}[\w.-]{1,100}\.(png|jpe?g|gif|webp|svg)$`. The address is built from the fixed host, the checked paper number and that name.
+- Vector figures come as SVG, in an `object` rather than an `img`. They are shown as images, where scripts never run, and served with a policy that blocks scripts if one is opened by its own address.
+- A figure drawn straight into arXiv's page, or whose path isn't allowed, shows the *Figure not available* line.
 - Names are kept in a list on the paper, and passages point at positions in it. Files are saved by position, so a name never becomes a path on disk.
 - Up to 60 figures a paper, 5 MB each. Others show the *Figure not available* line.
 - The paper may be deleted meanwhile. Check it still exists before saving each one.
@@ -244,6 +260,7 @@ A new migration:
 
 | Request | Does |
 |---|---|
+| `GET /api/papers` | Saved papers for the Papers page, one per arXiv number: `{ arxivId, version, title, authors, notes, bots: [{ id, name }] }`, in the page's order |
 | `GET /api/papers/:paperId/reader` | Metadata, status, passages and figure availability. Saves passages first if missing. |
 | `GET /api/papers/:paperId/notes` | Notes for its arXiv number, each with where it was found in this version, or not found |
 | `POST /api/papers/:paperId/notes` | Adds a note: `{ passage, start, end, text }`, where `passage` is a position in the reader's list and `start` and `end` are offsets in its plain text. The server takes the quote, its surroundings and the section from its own copy, so the quote is always in the passage. |
@@ -282,9 +299,9 @@ PDFs come only from `arxiv.org/pdf/` with a checked number and version. Browsers
 | Level | Covers |
 |---|---|
 | Shared tests | Finding a note: same ID, moved ID, quote repeated in a passage and in the paper, whitespace changes, not found |
-| Server tests, with fake arXiv and engine | Passages from a recorded page; saving passages for an older paper on first open; figure name checks and limits; PDF download, reuse, size limit and failure; adding, editing and deleting notes; a quote not in its passage refused; deleting a bot keeps noted papers; deleting a paper during a download; the `notes` event; upgrading an older data folder |
+| Server tests, with fake arXiv and engine | Passages from a recorded page; saving passages for an older paper on first open; figure name checks and limits; PDF download, reuse, size limit and failure; adding, editing and deleting notes; a quote not in its passage refused; deleting a bot keeps noted papers; deleting a paper during a download; the `notes` event; the papers list, its order and its counts; upgrading an older data folder |
 | Engine tests, with fake Claude | `list_notes` output and opening line, the notes count in the paper listing, system prompt and allowed tools |
-| Browser tests, with fake engine | Read from a card; equations, tables and figures; selecting and saving a note; a highlight-only note; note and highlight focusing each other; a not-found note and **Show in v1**; selection across passages; **Ask Scout** filling the message box; the PDF view with a fake PDF; the Code pane folding and staying folded; narrow layouts |
+| Browser tests, with fake engine | Read from a card; equations, tables and figures; selecting and saving a note; a highlight-only note; note and highlight focusing each other; a not-found note and **Show in v1**; selection across passages; **Ask Scout** filling the message box; the PDF view with a fake PDF; the Code pane folding and staying folded; narrow layouts; the Papers page and reading from it without a bot |
 
 The fake arXiv gains a small PDF and a figure. No automated test may contact the real arXiv.
 
@@ -310,10 +327,11 @@ Each step can be merged and used on its own.
 - [ ] Asked "what did I note about the method?", Scout reads the notes and answers from them.
 - [ ] **Ask Scout** puts the quote in the message box and sends nothing.
 - [ ] Deleting a bot keeps the notes, and they come back when the paper is added to another chat.
+- [ ] After deleting the bot, the paper is still on the Papers page, *In no chat*, and its notes open from there.
 
 ## Known gaps
 
 - About a quarter of arXiv's web versions have conversion errors. How often that hurts the reader is still to be measured. The PDF is the fallback.
 - A passage reworded in a new version loses its notes there, because only exact quotes are matched.
-- Notes on papers no chat has any more can't be seen until the paper is added again.
+- Papers opened before vector figures were supported don't show them until their web page is fetched again, which the smart reader will do.
 - Figures in large papers take a minute or more to appear, because of arXiv's request gap.

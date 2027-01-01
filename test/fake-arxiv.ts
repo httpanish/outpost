@@ -25,6 +25,14 @@ export const READER_BODY = (filter = 'The slow component of the gradient is resp
     <div id="S2.SS0.SSS0.Px1.p1" class="ltx_para"><p class="ltx_p">We train once.</p></div></section>
 </section>`;
 
+/** Vector figures: one as its own file, and one drawn straight into the page. */
+const VECTOR_BODY = () => `
+<section id="S1" class="ltx_section"><h2 class="ltx_title">1 Results</h2><div id="S1.p1" class="ltx_para"><p class="ltx_p">${filler}</p></div>
+  <figure id="S1.F1" class="ltx_figure"><object type="image/svg+xml" data="2501.00002v1/figs/plot.svg" class="ltx_graphics"></object>
+    <figcaption class="ltx_caption">Figure 1: A plot.</figcaption></figure>
+  <figure id="S1.F2" class="ltx_figure"><svg class="ltx_picture"><text>junk</text></svg><figcaption class="ltx_caption">Figure 2: A drawing.</figcaption></figure></section>`;
+const FAKE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><style>rect{fill:red}</style><rect width="40" height="20"/></svg>';
+
 const filler = 'This sentence pads the paper to a realistic length. '.repeat(30);
 export const GROKFAST_BODY = `
 <section id="S1" class="ltx_section"><h2 class="ltx_title"><span class="ltx_tag">1 </span>Introduction</h2>
@@ -49,6 +57,7 @@ export class FakeArxiv {
       version: 2, title: 'Reading Test: A paper to read', body: READER_BODY(),
       older: { 1: READER_BODY('The slow part of the gradient matters. With λ = 5 for MNIST.') }, figures: ['curve.png'],
     }],
+    ['2501.00002', { version: 1, title: 'Vector Test: Drawn figures', body: VECTOR_BODY(), figures: ['figs/plot.svg'] }],
   ]);
   /** Bytes served for every PDF. */
   pdf: Uint8Array = new TextEncoder().encode('%PDF-1.4 fake');
@@ -82,6 +91,7 @@ export class FakeArxiv {
     if (url.pathname.startsWith('/pdf/')) return new Response(this.pdf.slice(), { headers: { 'content-type': 'application/pdf' } });
     if (file) {
       if (!paper.figures?.includes(file) || this.brokenFigures.has(file)) return new Response('Not found', { status: 404 });
+      if (file.endsWith('.svg')) return new Response(FAKE_SVG, { headers: { 'content-type': 'image/svg+xml' } });
       return new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), { headers: { 'content-type': 'image/png' } });
     }
     const body = (version && paper.older?.[Number(version)]) || paper.body;

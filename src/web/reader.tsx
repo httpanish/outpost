@@ -28,7 +28,8 @@ function remember(key: string, value: boolean): void {
   }
 }
 
-export function Reader({ bot, paper }: { bot: Bot; paper: string }) {
+/** `bot` is the chat it was opened from, or null when opened from the Papers page. */
+export function Reader({ bot, paper }: { bot: Bot | null; paper: string }) {
   const store = useStore();
   const feed = store.reader(paper);
   // Opening again picks up figures and notes that changed while it was closed.
@@ -58,17 +59,18 @@ export function Reader({ bot, paper }: { bot: Bot; paper: string }) {
   );
 }
 
-function BackButton({ bot }: { bot: Bot }) {
+function BackButton({ bot }: { bot: Bot | null }) {
+  const name = bot?.name ?? 'Papers';
   return (
-    <button type="button" className="quiet reader-back" onClick={() => navigate(`/bots/${bot.id}`)} aria-label={`Back to ${bot.name}`}>
-      <BackIcon /><span>{bot.name}</span>
+    <button type="button" className="quiet reader-back" onClick={() => navigate(bot ? `/bots/${bot.id}` : '/papers')} aria-label={`Back to ${name}`}>
+      <BackIcon /><span>{name}</span>
     </button>
   );
 }
 
 type Pane = 'notes' | 'code' | null;
 
-function Loaded({ bot, feed, page }: { bot: Bot; feed: ReaderFeed; page: ReaderPage }) {
+function Loaded({ bot, feed, page }: { bot: Bot | null; feed: ReaderFeed; page: ReaderPage }) {
   const store = useStore();
   const status = usePaperStatus(page.paper.arxivId) ?? page.status;
   const [view, setView] = useState<'text' | 'pdf'>(page.paper.abstractOnly ? 'pdf' : 'text');
@@ -148,6 +150,7 @@ function Loaded({ bot, feed, page }: { bot: Bot; feed: ReaderFeed; page: ReaderP
     getSelection()?.removeAllRanges();
   }
   function ask() {
+    if (!bot) return;
     store.quoteInChat(bot.id, line);
     navigate(`/bots/${bot.id}`);
   }
@@ -164,7 +167,7 @@ function Loaded({ bot, feed, page }: { bot: Bot; feed: ReaderFeed; page: ReaderP
   const { paper } = page;
   const notesPane = (
     <NotesPane feed={feed} page={page} draft={draft} focused={focused} onFocus={setFocused} onShow={showNote}
-      onOpenVersion={(version) => navigate(readerPath(bot.id, paperId({ arxivId: paper.arxivId, version })))}
+      onOpenVersion={(version) => navigate(readerPath(bot?.id ?? null, paperId({ arxivId: paper.arxivId, version })))}
       onDraftDone={() => setDraft(null)} />
   );
   return (
@@ -243,7 +246,7 @@ function Loaded({ bot, feed, page }: { bot: Bot; feed: ReaderFeed; page: ReaderP
             : quoteProblem ? <span>{quoteProblem}</span> : (
               <>
                 <button type="button" onClick={addNote}>+ Note</button>
-                <button type="button" onClick={ask}>Ask {bot.name}</button>
+                {bot && <button type="button" onClick={ask}>Ask {bot.name}</button>}
                 <button type="button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
               </>
             )}

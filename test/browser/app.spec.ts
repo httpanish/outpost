@@ -666,6 +666,16 @@ test('reads a paper from its card, with equations, tables and figures', async ({
   await expect(card(page, /Reading Test/)).toBeVisible();
 });
 
+test('draws vector figures, and says when a figure cannot be shown', async ({ page, app }) => {
+  await addLink(app, await scoutId(app), 'https://arxiv.org/abs/2501.00002');
+  await card(page, /Vector Test/).getByRole('button', { name: 'Read' }).click();
+  const plot = reader(page).getByRole('img', { name: 'Figure 1: A plot.' });
+  await expect(plot).toBeVisible();
+  await expect.poll(() => plot.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(40);
+  const drawing = reader(page).getByRole('figure').filter({ hasText: 'Figure 2: A drawing.' });
+  await expect(drawing).toContainText('Figure not available. See the original PDF.');
+});
+
 test('highlights a passage with a note, and finds it again after a reload', async ({ page, app }) => {
   await openReader(page, app);
   await select(page, 'slow component');
@@ -801,4 +811,30 @@ test('reads and notes at phone width', async ({ page, app }) => {
   await expect(page.getByText('No code linked to this paper yet.')).toBeVisible();
   const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   expect(wide).toBe(false);
+});
+
+test('lists saved papers and reads one without a bot', async ({ page, app }) => {
+  const papers = page.getByRole('region', { name: 'Papers' });
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Papers' }).click();
+  await expect(papers).toContainText('No papers yet. Add an arXiv link in a chat, and it shows here.');
+  const id = await scoutId(app);
+  await addLink(app, id, READ);
+  await fetch(`${app.server.url}/api/papers/2501.00001v2/notes`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ passage: 6, start: 4, end: 18, text: '' }),
+  });
+  const row = papers.getByRole('button', { name: /Reading Test/ });
+  await expect(row).toContainText('arXiv 2501.00001v2');
+  await expect(row).toContainText('Scout');
+  await expect(row).toContainText('1 note');
+  await row.click();
+  await expect(page).toHaveURL(/\/papers\/2501\.00001v2$/);
+  await expect(reader(page).locator('mark.highlight')).toHaveText('slow component');
+  await select(page, 'responsible');
+  await expect(bar(page).getByRole('button', { name: '+ Note' })).toBeVisible();
+  await expect(bar(page).getByRole('button', { name: /^Ask/ })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Back to Papers' }).click();
+  await fetch(`${app.server.url}/api/bots/${id}`, { method: 'DELETE' });
+  await expect(papers.getByRole('button', { name: /Reading Test/ })).toContainText('In no chat');
+  await page.reload();
+  await expect(papers.getByRole('button', { name: /Reading Test/ })).toContainText('1 note');
 });
